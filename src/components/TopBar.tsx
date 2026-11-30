@@ -8,10 +8,12 @@ import {
   FileCode2,
   Lock,
   LockOpen,
+  Save,
   Sun,
   Moon,
   ChevronDown,
   Menu,
+  Upload,
   X,
   LayoutGrid,
   Users,
@@ -37,6 +39,8 @@ interface TopBarProps {
   onOpenEncryption: () => void;
   onStartPresentation: () => void;
   onToggleTheme: () => void;
+  onSaveLocal: () => void;
+  onTriggerImportLocal: () => void;
   onExport: (format: ExportFormat) => void;
 }
 
@@ -57,6 +61,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenEncryption,
   onStartPresentation,
   onToggleTheme,
+  onSaveLocal,
+  onTriggerImportLocal,
   onExport,
 }) => {
   const [exportOpen, setExportOpen] = useState(false);
@@ -283,6 +289,42 @@ export const TopBar: React.FC<TopBarProps> = ({
                     {canPresent ? 'Fokus berurutan' : 'Kosong'}
                   </span>
                 </button>
+
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSaveLocal();
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-center justify-between gap-3"
+                >
+                  <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight">
+                    <Save className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Simpan Lokal (.json)</span>
+                  </span>
+                  <span className="inline-flex items-center justify-end text-right shrink-0 leading-tight text-[11px] text-slate-400">
+                    Cadangan
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onTriggerImportLocal();
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-center justify-between gap-3"
+                >
+                  <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight">
+                    <Upload className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>Impor Lokal (.json)</span>
+                  </span>
+                  <span className="inline-flex items-center justify-end text-right shrink-0 leading-tight text-[11px] text-slate-400">
+                    Pulihkan
+                  </span>
+                </button>
               </div>
             </>
           )}
@@ -323,7 +365,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Download className="w-3.5 h-3.5" />
             <span>
-              {exportingFormat ? `${exportingFormat.toUpperCase()}...` : 'Ekspor'}
+              {exportingFormat ? `${exportingFormat.toUpperCase()}...` : 'Simpan / Ekspor'}
             </span>
             <ChevronDown className="w-3.5 h-3.5 opacity-80" />
           </button>
@@ -334,7 +376,56 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="fixed inset-0 z-40"
                 onClick={() => setExportOpen(false)}
               />
-              <div className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-24px)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-1.5 z-50">
+              <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-1.5 z-50">
+                <div className="px-3.5 pt-1.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                  Sesi Proyek Lokal (.json)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportOpen(false);
+                    onSaveLocal();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-start gap-3"
+                >
+                  <div className="mt-0.5 shrink-0">
+                    <Save className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Simpan Lokal (.json)
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Unduh state kanvas utuh (Ctrl+S)
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportOpen(false);
+                    onTriggerImportLocal();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-start gap-3"
+                >
+                  <div className="mt-0.5 shrink-0">
+                    <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Impor Proyek (.json)
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Pulihkan kanvas dari file cadangan
+                    </div>
+                  </div>
+                </button>
+
+                <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
+
+                <div className="px-3.5 pt-1 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                  Ekspor Dokumen
+                </div>
                 {exportOptions.map((opt) => (
                   <button
                     key={opt.id}

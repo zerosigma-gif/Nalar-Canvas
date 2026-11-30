@@ -16,7 +16,7 @@ import { NodeFormattingBar } from './components/NodeFormattingBar';
 import { PresentationHud } from './components/PresentationHud';
 import { TemplateModal } from './components/TemplateModal';
 import { ExportFormat, TopBar } from './components/TopBar';
-import { Clock3, AlertTriangle, PlusCircle, RefreshCw, X } from 'lucide-react';
+import { Clock3, AlertTriangle, PlusCircle, RefreshCw, Save, Upload, X } from 'lucide-react';
 import {
   BoardDocument,
   CanvasEdge,
@@ -47,6 +47,11 @@ import {
   exportAsPng,
   exportAsPptx,
 } from './utils/exports';
+import {
+  MAX_WS_SAFE_BOARD_BYTES,
+  readAndParseLocalBoardFile,
+  saveBoardLocal,
+} from './utils/localBoardFile';
 import {
   buildFromScratchBoard,
   buildTemplateBoard,
@@ -188,9 +193,17 @@ export default function App() {
   const [presentationAutoPlay, setPresentationAutoPlay] = useState(false);
   const prePresentViewportRef = useRef<{ pan: { x: number; y: number }; zoom: number } | null>(null);
 
-  // Export & Toast Feedback
+  // Export, Local Save/Import & Toast Feedback
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingImportBackup, setPendingImportBackup] = useState<{
+    board: BoardDocument;
+    filename: string;
+    savedAt: string | null;
+    migratedFrom: number | null;
+    byteLength: number;
+  } | null>(null);
 
   // E2EE & Server-Authoritative Auth State
   const [e2eeEnabled, setE2eeEnabled] = useState(true);
@@ -1395,6 +1408,24 @@ export default function App() {
     [selectedNodeId]
   );
 
+  // Client-Side Save Local (.json)
+  const handleSaveLocal = useCallback(() => {
+    try {
+      const saved = saveBoardLocal(boardRef.current);
+      if (e2eeEnabledRef.current) {
+        showToast(
+          `File "${saved.filename}" diunduh (tersimpan tidak terenkripsi di perangkat).`,
+          3800
+        );
+      } else {
+        showToast(`File cadangan "${saved.filename}" selesai diunduh.`);
+      }
+    } catch (err) {
+      console.error('Save local failed:', err);
+      showToast('Gagal menyimpan file cadangan .json ke perangkat.');
+    }
+  }, [showToast]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1403,6 +1434,14 @@ export default function App() {
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!isLockedRef.current) {
+          handleSaveLocal();
+        }
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (!isInput) {
@@ -1485,6 +1524,7 @@ export default function App() {
     handleExitPresentation,
     handleOrganizeLayout,
     handleRedo,
+    handleSaveLocal,
     handleSpawnChild,
     handleStartPresentation,
     handleStepPresentation,
@@ -1664,7 +1704,10 @@ export default function App() {
     return true;
   };
 
-  const handleCreateOwnRoom = async (keepCurrentCanvas = false) => {
+  const handleCreateOwnRoom = async (
+    keepCurrentCanvas = false,
+    overrideBoard?: BoardDocument
+  ) => {
     const newRoomId = generateRandomRoomId();
     createAndStoreOwnerToken(newRoomId);
     const freshB64 = generateRoomKeyBase64();
@@ -1690,11 +1733,20 @@ export default function App() {
     setCooldownLockedUntil(0);
     setFailedAuthAttempts(0);
     setDecryptError(null);
-    if (keepCurrentCanvas) {
-      setBoard((prev) => ({ ...prev, id: newRoomId, updatedAt: Date.now() }));
-    } else {
-      setBoard(buildFromScratchBoard(newRoomId));
-    }
+
+    const nextBoard: BoardDocument = overrideBoard
+      ? { ...overrideBoard, id: newRoomId, updatedAt: Date.now() }
+      : keepCurrentCanvas
+      ? { ...boardRef.current, id: newRoomId, updatedAt: Date.now() }
+      : buildFromScratchBoard(newRoomId);
+
+    boardRef.current = nextBoard;
+    setBoard(nextBoard);
+    setPast([]);
+    setFuture([]);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setConnectSourceId(null);
 
     const url = new URL(window.location.href);
     url.searchParams.set('room', newRoomId);
@@ -1703,6 +1755,79 @@ export default function App() {
     window.history.replaceState(null, '', url.toString());
     setRoomId(newRoomId);
     showToast(`Ruang baru "${newRoomId}" dibuat.`);
+  };
+
+  // Client-Side Import (.json)
+  const applyImportedBoardToCurrentRoom = useCallback(
+    (
+      importedBoard: BoardDocument,
+      byteLength: number,
+      migratedFrom: number | null = null
+    ) => {
+      const boundBoard: BoardDocument = {
+        ...importedBoard,
+        id: roomIdRef.current,
+        updatedAt: Date.now(),
+      };
+      commitBoardChange(() => boundBoard);
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      setConnectSourceId(null);
+      setPendingImportBackup(null);
+      window.setTimeout(() => handleFitView(), 60);
+
+      if (wsConnected && byteLength > MAX_WS_SAFE_BOARD_BYTES) {
+        showToast(
+          'Kanvas dipulihkan secara lokal, namun ukuran mendekati batas 3 MB sinkronisasi server.',
+          4200
+        );
+      } else if (migratedFrom !== null) {
+        showToast(
+          `Proyek "${boundBoard.title}" dipulihkan & dimigrasi dari skema v${migratedFrom}.`,
+          3800
+        );
+      } else {
+        showToast(`Proyek "${boundBoard.title}" berhasil dipulihkan.`);
+      }
+    },
+    [commitBoardChange, handleFitView, showToast, wsConnected]
+  );
+
+  const handleTriggerImportLocal = useCallback(() => {
+    importFileInputRef.current?.click();
+  }, []);
+
+  const handleImportFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const result = await readAndParseLocalBoardFile(file, roomIdRef.current);
+    if (!result.ok) {
+      showToast(result.error, 4000);
+      return;
+    }
+
+    const currentIsEmpty =
+      boardRef.current.nodes.length === 0 && boardRef.current.edges.length === 0;
+    if (currentIsEmpty) {
+      applyImportedBoardToCurrentRoom(
+        result.board,
+        result.byteLength,
+        result.migratedFrom
+      );
+      return;
+    }
+
+    setPendingImportBackup({
+      board: result.board,
+      filename: file.name,
+      savedAt: result.savedAt,
+      migratedFrom: result.migratedFrom,
+      byteLength: result.byteLength,
+    });
   };
 
   // Multi-format Export Handler
@@ -1898,14 +2023,24 @@ export default function App() {
 
         <div className="flex flex-col gap-2 pt-1">
           {!isLockedNeedsPassphrase && (
-            <button
-              type="button"
-              onClick={() => handleCreateOwnRoom(true)}
-              className="w-full h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Lanjutkan Kanvas Ini di Room Baru</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => handleCreateOwnRoom(true)}
+                className="w-full h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Lanjutkan Kanvas Ini di Room Baru</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveLocal}
+                className="w-full h-10 px-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan Lokal (.json)</span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1914,6 +2049,96 @@ export default function App() {
           >
             <PlusCircle className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             <span>Buat Room Kosong Baru (From Scratch)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const importConfirmModal = pendingImportBackup && (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Upload className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                Pulihkan Proyek dari File Lokal
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {pendingImportBackup.filename}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPendingImportBackup(null)}
+            aria-label="Batal Impor"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-3 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+          <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            {pendingImportBackup.board.title || 'Kanvas Tanpa Judul'}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            <span>{pendingImportBackup.board.nodes.length} node</span>
+            <span aria-hidden="true">·</span>
+            <span>{pendingImportBackup.board.edges.length} koneksi</span>
+            <span aria-hidden="true">·</span>
+            <span>{pendingImportBackup.board.templateId}</span>
+          </div>
+          {pendingImportBackup.savedAt && (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Disimpan pada{' '}
+              <span className="font-mono">
+                {new Date(pendingImportBackup.savedAt).toLocaleString('id-ID')}
+              </span>
+            </div>
+          )}
+          {pendingImportBackup.migratedFrom !== null && (
+            <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+              Kompatibilitas aktif · dimigrasi otomatis dari skema v{pendingImportBackup.migratedFrom}
+            </div>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          Ruang kolaborasi saat ini sudah memiliki isi kanvas. Pilih cara pemulihan yang Anda inginkan:
+        </p>
+
+        <div className="flex flex-col gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() =>
+              applyImportedBoardToCurrentRoom(
+                pendingImportBackup.board,
+                pendingImportBackup.byteLength,
+                pendingImportBackup.migratedFrom
+              )
+            }
+            className="w-full h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Timpa &amp; Muat ke Ruang Ini</span>
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const target = pendingImportBackup.board;
+              setPendingImportBackup(null);
+              await handleCreateOwnRoom(false, target);
+              window.setTimeout(() => handleFitView(), 80);
+            }}
+            className="w-full h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2"
+          >
+            <PlusCircle className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span>Buka di Ruang Baru</span>
           </button>
         </div>
       </div>
@@ -1948,6 +2173,14 @@ export default function App() {
 
   return (
     <div className="relative w-full h-[100dvh] flex flex-col overflow-hidden bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
+      <input
+        ref={importFileInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={handleImportFileSelected}
+        className="hidden"
+        aria-hidden="true"
+      />
       {!isPresenting && (
         <TopBar
           title={board.title}
@@ -1971,6 +2204,8 @@ export default function App() {
           onOpenEncryption={() => setShowEncryption(true)}
           onStartPresentation={handleStartPresentation}
           onToggleTheme={() => setDarkMode((d) => !d)}
+          onSaveLocal={handleSaveLocal}
+          onTriggerImportLocal={handleTriggerImportLocal}
           onExport={handleExport}
         />
       )}
@@ -2187,6 +2422,7 @@ export default function App() {
       )}
 
       {expiredModal}
+      {importConfirmModal}
 
       {mediaModalNodeId && (
         <MediaModal
