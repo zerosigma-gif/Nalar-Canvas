@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Check, Users, RefreshCw, X, KeyRound, Lock, Eye, EyeOff, Clock3 } from 'lucide-react';
+import { Copy, Check, Users, RefreshCw, X, KeyRound, Lock, Eye, EyeOff, Clock3, ShieldCheck, PlusCircle } from 'lucide-react';
 import {
   CollaboratorPresence,
   ROOM_LIFETIME_OPTIONS,
@@ -26,8 +26,9 @@ interface CollaborationModalProps {
   peers: CollaboratorPresence[];
   onUpdateProfile: (name: string, color: string) => void;
   onJoinRoom: (nextRoomId: string) => void;
+  onCreateNewRoom: () => void;
   onSetPassphrase: (passphrase: string) => Promise<void>;
-  onSetLifetime: (minutes: RoomLifetimeMinutes) => void;
+  onSetLifetime: (minutes: RoomLifetimeMinutes) => Promise<{ ok: boolean; message: string }>;
   onClose: () => void;
 }
 
@@ -63,6 +64,7 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
   peers,
   onUpdateProfile,
   onJoinRoom,
+  onCreateNewRoom,
   onSetPassphrase,
   onSetLifetime,
   onClose,
@@ -87,6 +89,11 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
   } | null>(null);
   const [copiedFull, setCopiedFull] = useState(false);
   const [copiedPasswordInvite, setCopiedPasswordInvite] = useState(false);
+  const [lifetimeBusy, setLifetimeBusy] = useState(false);
+  const [lifetimeFeedback, setLifetimeFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const policy = validateProjectPassword(passphraseInput);
 
@@ -155,6 +162,12 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
       );
       return;
     }
+    if (cleaned === roomId) {
+      setRoomSwitchError(
+        'Anda sudah berada di ruang aktif ini. Ketik ID ruang lain untuk bergabung, atau klik "Buat Ruang Baru".'
+      );
+      return;
+    }
     setRoomSwitchError(null);
     onJoinRoom(cleaned);
   };
@@ -190,6 +203,26 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
     }
   };
 
+  const handleSelectLifetime = async (minutes: RoomLifetimeMinutes) => {
+    if (!isOwner || !wsConnected || lifetimeBusy) return;
+    setLifetimeBusy(true);
+    setLifetimeFeedback(null);
+    try {
+      const res = await onSetLifetime(minutes);
+      setLifetimeFeedback({
+        type: res.ok ? 'ok' : 'err',
+        text: res.message,
+      });
+    } catch {
+      setLifetimeFeedback({
+        type: 'err',
+        text: 'Gagal memperbarui batas masa hidup ruang.',
+      });
+    } finally {
+      setLifetimeBusy(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4"
@@ -205,8 +238,8 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
               <Users className="w-4 h-4 text-blue-600" />
               <span>Kolaborasi Real-Time</span>
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Status WebSocket:{' '}
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span>Status WebSocket:</span>
               <span
                 className={
                   wsConnected
@@ -215,6 +248,16 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                 }
               >
                 {wsConnected ? 'Terhubung Langsung' : 'Menyambung ulang...'}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span
+                className={
+                  isOwner
+                    ? 'text-blue-600 dark:text-blue-400 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 font-medium'
+                }
+              >
+                {isOwner ? 'Admin Ruang (Kontrol Penuh)' : 'Kolaborator (Tamu)'}
               </span>
             </p>
           </div>
@@ -288,10 +331,20 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
         </div>
 
         {/* Switch / Create Room */}
-        <form onSubmit={handleSwitchRoom} className="space-y-1.5">
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-            ID Ruang Proyek
-          </label>
+        <form onSubmit={handleSwitchRoom} className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              ID Ruang Proyek
+            </label>
+            <button
+              type="button"
+              onClick={onCreateNewRoom}
+              className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <PlusCircle className="w-3 h-3" />
+              <span>Buat Ruang Baru</span>
+            </button>
+          </div>
           <div className="flex items-center gap-2">
             <input
               type="text"
@@ -302,7 +355,7 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                 if (roomSwitchError) setRoomSwitchError(null);
               }}
               placeholder="mis. sprint-produk-2026"
-              className="flex-1 h-9 px-3 text-xs font-mono leading-normal rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="flex-1 min-w-0 h-9 px-3 text-xs font-mono leading-normal rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <button
               type="submit"
@@ -312,6 +365,9 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
               <span>Gabung Ruang</span>
             </button>
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Memasuki ID ruang yang sudah aktif menjadikan perangkat ini Tamu. Gunakan <strong className="text-slate-700 dark:text-slate-200">Buat Ruang Baru</strong> jika ingin ruang tersendiri dengan hak Admin penuh.
+          </p>
           {roomSwitchError && (
             <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
               {roomSwitchError}
@@ -324,47 +380,101 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
               <Clock3 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>Batas Masa Hidup Room (Session Lifetime)</span>
+              <span>Batas Masa Hidup Room</span>
             </span>
-            {roomLifetime && (
-              <span
-                className={`text-[11px] font-mono font-semibold tabular-nums ${
-                  roomLifetime.expiresAt - nowTick <= 60_000
-                    ? 'text-red-600 dark:text-red-400'
-                    : roomLifetime.expiresAt - nowTick <= 5 * 60_000
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                Sisa {formatCountdown(roomLifetime.expiresAt - nowTick)}
-              </span>
-            )}
+            <div className="flex items-center gap-2 text-[11px]">
+              {isOwner ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Admin · Kontrol Penuh</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+                  <Lock className="w-3 h-3" />
+                  <span>Terkunci · Hanya Admin</span>
+                </span>
+              )}
+              {roomLifetime && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      roomLifetime.expiresAt - nowTick <= 60_000
+                        ? 'text-red-600 dark:text-red-400'
+                        : roomLifetime.expiresAt - nowTick <= 5 * 60_000
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    Sisa {formatCountdown(roomLifetime.expiresAt - nowTick)}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-4 gap-1.5">
+          <div
+            className="grid grid-cols-4 gap-1.5"
+            role="group"
+            aria-label="Pengatur Waktu Masa Hidup Room"
+          >
             {ROOM_LIFETIME_OPTIONS.map((opt) => {
               const isSelected = roomLifetime?.lifetimeMinutes === opt.value;
+              const isLockedForGuest = !isOwner;
               return (
                 <button
                   key={opt.value}
                   type="button"
-                  disabled={!wsConnected || !isOwner}
-                  onClick={() => onSetLifetime(opt.value)}
-                  className={`h-9 px-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  } disabled:opacity-50 disabled:cursor-not-allowed`}
+                  disabled={!wsConnected || isLockedForGuest || lifetimeBusy}
+                  aria-disabled={!wsConnected || isLockedForGuest || lifetimeBusy}
+                  aria-pressed={isSelected}
+                  title={
+                    isLockedForGuest
+                      ? 'Akses dibatasi: hanya Admin pembuat ruang yang dapat mengatur waktu'
+                      : !wsConnected
+                      ? 'Menunggu koneksi WebSocket tersambung'
+                      : `Atur atau perpanjang tenggat ke ${opt.label} dari sekarang (maks. 24 jam sejak ruang dibuat)`
+                  }
+                  onClick={() => handleSelectLifetime(opt.value)}
+                  className={`h-9 px-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                    isLockedForGuest
+                      ? isSelected
+                        ? 'border-slate-300 dark:border-slate-700 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-not-allowed'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70'
+                      : isSelected
+                      ? 'bg-blue-600 border-blue-600 text-white hover:bg-blue-700 shadow-xs'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-blue-400 dark:hover:border-blue-600'
+                  } disabled:opacity-65`}
                 >
-                  {opt.label}
+                  {isLockedForGuest && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
+                  <span>{opt.label}</span>
                 </button>
               );
             })}
           </div>
 
-          {!isOwner && (
-            <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-              Hanya pembuat ruang yang dapat mengubah masa hidup atau sandi akses ruang.
+          {isOwner ? (
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              Kontrol penuh Admin aktif: klik durasi kapan saja (termasuk pilihan yang sedang aktif) untuk memperbarui tenggat dari waktu sekarang, maksimal 24 jam sejak ruang dibuat.
+            </p>
+          ) : (
+            <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 flex items-start gap-1.5 leading-relaxed">
+              <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                Pembatasan akses kolaborator: tombol pengatur waktu dikunci. Hanya Admin pembuat ruang yang dapat mengatur atau memperpanjang masa hidup ruang.
+              </span>
+            </p>
+          )}
+
+          {lifetimeFeedback && (
+            <p
+              className={`text-[11px] font-medium ${
+                lifetimeFeedback.type === 'ok'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-red-600 dark:text-red-400'
+              }`}
+            >
+              {lifetimeFeedback.text}
             </p>
           )}
 
@@ -383,7 +493,7 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                     month: 'short',
                   })}
                 </strong>
-                . Room tetap bertahan selama masa aktif meski sempat kosong; tepat saat tenggat habis seluruh koneksi diputus paksa &amp; room dihapus otomatis.
+                . Tepat saat tenggat habis (atau setelah 15 menit kosong tanpa peserta aktif), seluruh koneksi diputus &amp; room dihapus dari memori server.
               </>
             ) : (
               'Pilih batas waktu pemakaian room. Saat tenggat berakhir, seluruh koneksi WebSocket diputus dan room dihapus dari memori server.'
@@ -552,8 +662,18 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                     {peer.clientId === clientId ? ' (Anda)' : ''}
                   </span>
                 </div>
-                <span className="text-[11px] font-mono text-slate-400">
-                  {peer.cursor ? 'Aktif di kanvas' : 'Terhubung'}
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                  <span
+                    className={
+                      peer.isOwner
+                        ? 'text-blue-600 dark:text-blue-400 font-semibold'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }
+                  >
+                    {peer.isOwner ? 'Admin Ruang' : 'Kolaborator'}
+                  </span>
+                  <span aria-hidden="true"> · </span>
+                  <span>{peer.cursor ? 'Aktif di kanvas' : 'Terhubung'}</span>
                 </span>
               </div>
             ))}

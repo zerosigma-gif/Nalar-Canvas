@@ -69,6 +69,7 @@ import { computeTimeframeGrid } from './utils/timeframe';
 const ROOM_ID_ALPHANUM =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 const OWNER_TOKEN_STORAGE_PREFIX = 'nalarcanvas:owner:';
+const inMemoryOwnerTokens = new Map<string, string>();
 
 function generateRandomRoomId(): string {
   const chars: string[] = [];
@@ -86,8 +87,15 @@ function generateRandomRoomId(): string {
 }
 
 function getStoredOwnerToken(targetRoomId: string): string | null {
+  const mem = inMemoryOwnerTokens.get(targetRoomId);
+  if (mem) return mem;
   try {
-    return window.sessionStorage.getItem(`${OWNER_TOKEN_STORAGE_PREFIX}${targetRoomId}`);
+    const stored = window.sessionStorage.getItem(`${OWNER_TOKEN_STORAGE_PREFIX}${targetRoomId}`);
+    if (stored) {
+      inMemoryOwnerTokens.set(targetRoomId, stored);
+      return stored;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -100,10 +108,11 @@ function createAndStoreOwnerToken(targetRoomId: string): string {
     binary += String.fromCharCode(bytes[i]);
   }
   const token = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  inMemoryOwnerTokens.set(targetRoomId, token);
   try {
     window.sessionStorage.setItem(`${OWNER_TOKEN_STORAGE_PREFIX}${targetRoomId}`, token);
   } catch {
-    // Ignore sessionStorage restrictions
+    // Fallback remains active in inMemoryOwnerTokens when sessionStorage is restricted (e.g., mobile private mode/webview)
   }
   return token;
 }
@@ -227,6 +236,9 @@ export default function App() {
   const accessVerifierRef = useRef<string | null>(null);
   const passwordProtectedRef = useRef<boolean>(false);
   const pendingJoinResolverRef = useRef<((ok: boolean) => void) | null>(null);
+  const pendingLifetimeResolverRef = useRef<
+    ((res: { ok: boolean; message: string }) => void) | null
+  >(null);
 
   // WebSocket Real-time State
   const [wsConnected, setWsConnected] = useState(false);
@@ -294,6 +306,21 @@ export default function App() {
       if (existingHash) {
         try {
           const session = await deriveSessionFromRawKey(existingHash, roomId);
+          let hasOwner = Boolean(getStoredOwnerToken(roomId));
+          if (!hasOwner && !isInvitePasswordMode()) {
+            try {
+              const resp = await fetch(`/api/rooms/${encodeURIComponent(roomId)}`);
+              if (resp.ok) {
+                const info = await resp.json();
+                if (info && info.exists === false) {
+                  createAndStoreOwnerToken(roomId);
+                  hasOwner = true;
+                }
+              }
+            } catch {
+              // Offline fallback: server decides ownership on room:init
+            }
+          }
           if (!cancelled) {
             setRoomKeyBase64(existingHash);
             setCryptoKey(session.key);
@@ -303,6 +330,8 @@ export default function App() {
             setKeyFingerprint(session.keyFingerprint);
             setE2eeEnabled(true);
             e2eeEnabledRef.current = true;
+            setIsOwner(hasOwner);
+            isOwnerRef.current = hasOwner;
             setAuthReady(true);
           }
           return;
@@ -319,9 +348,33 @@ export default function App() {
         }
         return;
       }
-      if (!getStoredOwnerToken(roomId)) {
+
+      const hasStoredOwner = Boolean(getStoredOwnerToken(roomId));
+      if (!hasStoredOwner) {
+        // Check whether this room already exists on the server before assuming new-room ownership
+        try {
+          const resp = await fetch(`/api/rooms/${encodeURIComponent(roomId)}`);
+          if (resp.ok) {
+            const info = await resp.json();
+            if (info?.exists) {
+              if (!cancelled) {
+                accessVerifierRef.current = null;
+                setIsOwner(false);
+                isOwnerRef.current = false;
+                setIsLockedNeedsPassphrase(true);
+                setInviteMetaFingerprint(null);
+                setInviteMetaPeerCount(Number(info.peers) || 0);
+                setAuthReady(true);
+              }
+              return;
+            }
+          }
+        } catch {
+          // Fall through if offline; server remains authoritative on room:init
+        }
         createAndStoreOwnerToken(roomId);
       }
+
       const freshB64 = generateRoomKeyBase64();
       const session = await deriveSessionFromRawKey(freshB64, roomId);
       if (!cancelled) {
@@ -334,8 +387,9 @@ export default function App() {
         setHashKey(freshB64);
         setE2eeEnabled(true);
         e2eeEnabledRef.current = true;
-        setIsOwner(true);
-        isOwnerRef.current = true;
+        const ownerActive = Boolean(getStoredOwnerToken(roomId));
+        setIsOwner(ownerActive);
+        isOwnerRef.current = ownerActive;
         setAuthReady(true);
       }
     }
@@ -570,9 +624,19 @@ export default function App() {
               pendingJoinResolverRef.current = null;
               resolve(false);
             }
+            if (pendingLifetimeResolverRef.current) {
+              const resolve = pendingLifetimeResolverRef.current;
+              pendingLifetimeResolverRef.current = null;
+              resolve({
+                ok: false,
+                message:
+                  msg.error ||
+                  'Gagal memperbarui batas waktu ruang dari server.',
+              });
+            }
           } else if (msg.type === 'room:access-updated') {
             showToast(
-              `Pengaturan kata sandi akses diperbarui oleh ${msg.updatedBy || 'Pemilik Room'}.`,
+              `Pengaturan kata sandi akses diperbarui oleh ${msg.updatedBy || 'Admin Ruang'}.`,
               3500
             );
           } else if (msg.type === 'room:lifetime-updated') {
@@ -586,8 +650,17 @@ export default function App() {
                 hour: '2-digit',
                 minute: '2-digit',
               });
+              const cappedNote = msg.cappedAtMax
+                ? ' (dibatasi maksimal 24 jam sejak ruang dibuat)'
+                : '';
+              const statusText = `Batas waktu diatur ke ${optLabel} (berakhir pukul ${endClock})${cappedNote}.`;
+              if (pendingLifetimeResolverRef.current) {
+                const resolve = pendingLifetimeResolverRef.current;
+                pendingLifetimeResolverRef.current = null;
+                resolve({ ok: true, message: statusText });
+              }
               showToast(
-                `Batas masa hidup room diatur ke ${optLabel} oleh ${msg.updatedBy || 'Kolaborator'} (berakhir pukul ${endClock}).`,
+                `Batas masa hidup room diatur ke ${optLabel} oleh ${msg.updatedBy || 'Admin Ruang'} (berakhir pukul ${endClock})${cappedNote}.`,
                 4200
               );
             }
@@ -1729,10 +1802,13 @@ export default function App() {
     isOwnerRef.current = true;
     setPendingEncryptedEnvelope(null);
     setIsLockedNeedsPassphrase(false);
+    isLockedRef.current = false;
     setInviteRoomNotFound(false);
     setCooldownLockedUntil(0);
     setFailedAuthAttempts(0);
     setDecryptError(null);
+    setShowCollab(false);
+    setShowEncryption(false);
 
     const nextBoard: BoardDocument = overrideBoard
       ? { ...overrideBoard, id: newRoomId, updatedAt: Date.now() }
@@ -1754,7 +1830,7 @@ export default function App() {
     url.hash = `k=${freshB64}`;
     window.history.replaceState(null, '', url.toString());
     setRoomId(newRoomId);
-    showToast(`Ruang baru "${newRoomId}" dibuat.`);
+    showToast(`Ruang baru "${newRoomId}" dibuat — Anda sebagai Admin Ruang (Kontrol Penuh).`);
   };
 
   // Client-Side Import (.json)
@@ -1862,6 +1938,11 @@ export default function App() {
   };
 
   const handleJoinRoom = async (nextRoomId: string) => {
+    if (nextRoomId === roomIdRef.current) {
+      showToast('Anda sudah berada di ruang aktif ini.');
+      return;
+    }
+
     roomExpiredStopReconnectRef.current = false;
     setExpiredRoomNotice(null);
     setSessionWarningBanner(null);
@@ -1892,6 +1973,7 @@ export default function App() {
       setIsOwner(existingOwner);
       isOwnerRef.current = existingOwner;
       setIsLockedNeedsPassphrase(true);
+      isLockedRef.current = true;
       url.searchParams.set('invite', '1');
       url.hash = '';
       window.history.replaceState(null, '', url.toString());
@@ -1917,6 +1999,7 @@ export default function App() {
     setIsOwner(true);
     isOwnerRef.current = true;
     setIsLockedNeedsPassphrase(false);
+    isLockedRef.current = false;
     setBoard(buildFromScratchBoard(nextRoomId));
 
     url.searchParams.delete('invite');
@@ -1924,25 +2007,58 @@ export default function App() {
     window.history.replaceState(null, '', url.toString());
     setRoomId(nextRoomId);
     setShowCollab(false);
-    showToast(`Membuat ruang baru: ${nextRoomId}`);
+    showToast(`Ruang baru "${nextRoomId}" dibuat — Anda sebagai Admin Ruang (Kontrol Penuh).`);
   };
 
-  const handleSetRoomLifetime = (minutes: RoomLifetimeMinutes) => {
+  const handleSetRoomLifetime = async (
+    minutes: RoomLifetimeMinutes
+  ): Promise<{ ok: boolean; message: string }> => {
     if (!isOwnerRef.current) {
-      showToast('Hanya pembuat ruang yang dapat mengubah masa hidup ruang.');
-      return;
+      const msg =
+        'Akses ditolak: hanya Admin pembuat ruang yang dapat mengubah masa hidup ruang.';
+      showToast(msg);
+      return { ok: false, message: msg };
     }
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      showToast('WebSocket belum terhubung. Tidak dapat mengatur batas waktu room.');
-      return;
+      const msg =
+        'WebSocket belum terhubung. Tidak dapat mengatur batas waktu room.';
+      showToast(msg);
+      return { ok: false, message: msg };
     }
-    ws.send(
-      JSON.stringify({
-        type: 'room:set-lifetime',
-        lifetimeMinutes: minutes,
-      })
-    );
+
+    if (pendingLifetimeResolverRef.current) {
+      const prevResolve = pendingLifetimeResolverRef.current;
+      pendingLifetimeResolverRef.current = null;
+      prevResolve({ ok: false, message: 'Permintaan sebelumnya digantikan.' });
+    }
+
+    return new Promise<{ ok: boolean; message: string }>((resolve) => {
+      let settled = false;
+      const finish = (res: { ok: boolean; message: string }) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timerId);
+        if (pendingLifetimeResolverRef.current === finish) {
+          pendingLifetimeResolverRef.current = null;
+        }
+        resolve(res);
+      };
+      const timerId = window.setTimeout(() => {
+        finish({
+          ok: false,
+          message: 'Server tidak merespons pengaturan waktu. Coba lagi.',
+        });
+      }, 6000);
+      pendingLifetimeResolverRef.current = finish;
+
+      ws.send(
+        JSON.stringify({
+          type: 'room:set-lifetime',
+          lifetimeMinutes: minutes,
+        })
+      );
+    });
   };
 
   const selectedNode = useMemo(
@@ -2185,6 +2301,7 @@ export default function App() {
         <TopBar
           title={board.title}
           roomId={roomId}
+          isOwner={isOwner}
           peerCount={Math.max(1, peers.length)}
           wsConnected={wsConnected}
           e2eeEnabled={e2eeEnabled}
@@ -2403,6 +2520,7 @@ export default function App() {
           peers={peers}
           onUpdateProfile={handleUpdateProfile}
           onJoinRoom={handleJoinRoom}
+          onCreateNewRoom={() => handleCreateOwnRoom(false)}
           onSetPassphrase={handleSetPassphrase}
           onSetLifetime={handleSetRoomLifetime}
           onClose={() => setShowCollab(false)}

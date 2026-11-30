@@ -128,6 +128,7 @@ export interface CollaboratorPresence {
   clientId: string;
   name: string;
   color: string;
+  isOwner?: boolean;
   cursor?: { x: number; y: number } | null;
   selectedNodeId?: string | null;
   lastSeen: number;

@@ -417,6 +417,7 @@ interface PeerPresence {
   clientId: string;
   name: string;
   color: string;
+  isOwner: boolean;
   cursor: { x: number; y: number } | null;
   selectedNodeId: string | null;
   lastSeen: number;
@@ -1016,6 +1017,7 @@ async function startServer() {
               clientId: assignedClientId,
               name,
               color,
+              isOwner,
               cursor: null,
               selectedNodeId: null,
               lastSeen: now,
@@ -1143,6 +1145,7 @@ async function startServer() {
             clientId: assignedClientId,
             name,
             color,
+            isOwner,
             cursor: null,
             selectedNodeId: null,
             lastSeen: now,
@@ -1237,7 +1240,7 @@ async function startServer() {
             sendJson(ws, {
               type: 'room:error',
               code: 'FORBIDDEN',
-              error: 'Hanya pembuat ruang yang dapat mengubah batas masa hidup ruang.',
+              error: 'Hanya Admin pembuat ruang yang dapat mengatur atau memperpanjang batas waktu ruang.',
             });
             return;
           }
@@ -1251,7 +1254,9 @@ async function startServer() {
             return;
           }
           const maxCapExpiresAt = room.createdAt + MAX_ROOM_LIFETIME_CAP_MS;
-          const nextExpiresAt = Math.min(maxCapExpiresAt, now + nextMinutes * 60_000);
+          const requestedExpiresAt = now + nextMinutes * 60_000;
+          const nextExpiresAt = Math.min(maxCapExpiresAt, requestedExpiresAt);
+          const cappedAtMax = requestedExpiresAt > maxCapExpiresAt;
           if (nextExpiresAt <= now) {
             sendJson(ws, {
               type: 'room:error',
@@ -1269,11 +1274,12 @@ async function startServer() {
           room.lastActivityAt = now;
           scheduleRoomExpiration(room);
 
-          const updatedBy = activeClient.presence.name || 'Pemilik Ruang';
+          const updatedBy = activeClient.presence.name || 'Admin Ruang';
           broadcastToRoom(room, {
             type: 'room:lifetime-updated',
             lifetime: getLifetimePayload(room),
             updatedBy,
+            cappedAtMax,
           });
           return;
         }

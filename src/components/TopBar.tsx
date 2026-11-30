@@ -25,6 +25,7 @@ export type ExportFormat = 'png' | 'pdf' | 'docx' | 'pptx' | 'md';
 interface TopBarProps {
   title: string;
   roomId: string;
+  isOwner?: boolean;
   peerCount: number;
   wsConnected: boolean;
   e2eeEnabled: boolean;
@@ -47,6 +48,7 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   title,
   roomId,
+  isOwner = false,
   peerCount,
   wsConnected,
   e2eeEnabled,
@@ -139,7 +141,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={onOpenCollaboration}
-          title="Kolaborasi Real-Time & Batas Masa Hidup Room"
+          title={`Kolaborasi Real-Time (${isOwner ? 'Admin Ruang' : 'Kolaborator Tamu'}) & Batas Masa Hidup Room`}
           className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 py-1 inline-flex items-center gap-1.5"
         >
           <span>Kolaborasi</span>
@@ -230,7 +232,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span>Kolaborasi Real-Time</span>
                   </span>
                   <span className="inline-flex flex-col items-end justify-center text-right leading-tight gap-0.5 shrink-0 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    <span>{wsConnected ? `${peerCount} aktif` : 'offline'}</span>
+                    <span>
+                      {isOwner ? 'Admin' : 'Tamu'} · {wsConnected ? `${peerCount} aktif` : 'offline'}
+                    </span>
                     {wsConnected && remainingSessionText && (
                       <span
                         className={
@@ -287,42 +291,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </span>
                   <span className="inline-flex items-center justify-end text-right shrink-0 leading-tight text-[11px] text-slate-400">
                     {canPresent ? 'Fokus berurutan' : 'Kosong'}
-                  </span>
-                </button>
-
-                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onSaveLocal();
-                  }}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-center justify-between gap-3"
-                >
-                  <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight">
-                    <Save className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Simpan Lokal (.json)</span>
-                  </span>
-                  <span className="inline-flex items-center justify-end text-right shrink-0 leading-tight text-[11px] text-slate-400">
-                    Cadangan
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onTriggerImportLocal();
-                  }}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-center justify-between gap-3"
-                >
-                  <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight">
-                    <Upload className="w-4 h-4 text-blue-600 shrink-0" />
-                    <span>Impor Lokal (.json)</span>
-                  </span>
-                  <span className="inline-flex items-center justify-end text-right shrink-0 leading-tight text-[11px] text-slate-400">
-                    Pulihkan
                   </span>
                 </button>
               </div>
