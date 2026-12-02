@@ -1593,10 +1593,11 @@ export default function App() {
       maxY = Math.max(maxY, n.y + 180);
     }
     for (const f of frames) {
+      const fh = f.collapsed ? 42 : f.height;
       minX = Math.min(minX, f.x);
       minY = Math.min(minY, f.y);
       maxX = Math.max(maxX, f.x + f.width);
-      maxY = Math.max(maxY, f.y + f.height);
+      maxY = Math.max(maxY, f.y + fh);
     }
     if (isTimeframe) {
       const grid = computeTimeframeGrid(nodes);

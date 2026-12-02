@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Map as MapIcon, Minimize2 } from 'lucide-react';
 import { CanvasEdge, CanvasFrame, CanvasNode } from '../types/canvas';
+import {
+  buildFrameProxyLinks,
+  COLLAPSED_FRAME_HEIGHT,
+  getVisibleFrames,
+  isNodeInsideFrame,
+} from '../utils/frameGrouping';
 import { estimateNodeHeight } from '../utils/layout';
 
 interface CanvasMinimapProps {
@@ -55,8 +61,8 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Filter out descendants of collapsed nodes
-  const visibleNodes = useMemo(() => {
+  // Filter out descendants of collapsed nodes and nodes inside collapsed frames
+  const { nonCollapsedNodes, visibleNodes } = useMemo(() => {
     const childrenByParent = new Map<string, string[]>();
     for (const n of nodes) {
       if (n.parentId) {
@@ -77,8 +83,29 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
     for (const n of nodes) {
       if (n.collapsed) mark(n.id);
     }
-    return nodes.filter((n) => !hidden.has(n.id));
-  }, [nodes]);
+    const nonCollapsedNodes = nodes.filter((n) => !hidden.has(n.id));
+    const collapsedFramesList = frames.filter((f) => f.collapsed);
+    const visibleNodes =
+      collapsedFramesList.length > 0
+        ? nonCollapsedNodes.filter(
+            (n) => !collapsedFramesList.some((f) => isNodeInsideFrame(n, f))
+          )
+        : nonCollapsedNodes;
+    return { nonCollapsedNodes, visibleNodes };
+  }, [frames, nodes]);
+
+  const visibleFrames = useMemo(() => getVisibleFrames(frames), [frames]);
+
+  const proxyLinks = useMemo(() => {
+    const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
+    return buildFrameProxyLinks({
+      nonCollapsedNodes,
+      visibleNodeIds,
+      visibleFrames,
+      edges,
+      getNodeHeight: (node) => estimateNodeHeight(node),
+    }).proxyLinks;
+  }, [edges, nonCollapsedNodes, visibleFrames, visibleNodes]);
 
   // Current viewport bounds in world coordinates (matching CanvasWorkspace container origin)
   const vpWorld = useMemo(
@@ -106,11 +133,12 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
       maxY = Math.max(maxY, n.y + h);
     }
 
-    for (const f of frames) {
+    for (const f of visibleFrames) {
+      const fh = f.collapsed ? COLLAPSED_FRAME_HEIGHT : f.height;
       minX = Math.min(minX, f.x);
       minY = Math.min(minY, f.y);
       maxX = Math.max(maxX, f.x + f.width);
-      maxY = Math.max(maxY, f.y + f.height);
+      maxY = Math.max(maxY, f.y + fh);
     }
 
     const pad = 140;
@@ -129,7 +157,7 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
     const offsetY = (MINIMAP_H - drawnH) / 2 - minY * scale;
 
     return { scale, offsetX, offsetY };
-  }, [frames, visibleNodes, vpWorld]);
+  }, [visibleFrames, visibleNodes, vpWorld]);
 
   const nodeMap = useMemo(() => {
     const m = new Map<string, { cx: number; cy: number; h: number; node: CanvasNode }>();
@@ -222,11 +250,12 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
         className="block cursor-crosshair bg-slate-50/70 dark:bg-slate-950/60"
       >
         {/* Frames */}
-        {frames.map((f) => {
+        {visibleFrames.map((f) => {
           const x = f.x * bounds.scale + bounds.offsetX;
           const y = f.y * bounds.scale + bounds.offsetY;
           const w = Math.max(6, f.width * bounds.scale);
-          const h = Math.max(5, f.height * bounds.scale);
+          const fh = f.collapsed ? COLLAPSED_FRAME_HEIGHT : f.height;
+          const h = Math.max(5, fh * bounds.scale);
           const isSelected = f.id === selectedFrameId;
           return (
             <rect
@@ -261,6 +290,27 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
               stroke={edge.color || (darkMode ? '#475569' : '#94A3B8')}
               strokeOpacity={0.55}
               strokeWidth={1}
+            />
+          );
+        })}
+
+        {/* Representative Proxy Edges to Collapsed Frames */}
+        {proxyLinks.map((link) => {
+          const scx = link.source.rect.x + link.source.rect.width / 2;
+          const scy = link.source.rect.y + link.source.rect.height / 2;
+          const tcx = link.target.rect.x + link.target.rect.width / 2;
+          const tcy = link.target.rect.y + link.target.rect.height / 2;
+          return (
+            <line
+              key={`proxy-${link.key}`}
+              x1={scx * bounds.scale + bounds.offsetX}
+              y1={scy * bounds.scale + bounds.offsetY}
+              x2={tcx * bounds.scale + bounds.offsetX}
+              y2={tcy * bounds.scale + bounds.offsetY}
+              stroke={link.color}
+              strokeOpacity={0.85}
+              strokeWidth={1.2}
+              strokeDasharray="2 2"
             />
           );
         })}

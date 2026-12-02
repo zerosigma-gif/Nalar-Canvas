@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, GripVertical, Palette, Scan, Trash2, Workflow } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, GripVertical, Palette, Scan, Trash2, Workflow } from 'lucide-react';
 import { CanvasFrame, InteractionTool } from '../types/canvas';
 import { FRAME_COLOR_PRESETS, hexToRgba, isDarkHexColor, mixHexColor } from '../utils/templates';
 
 interface CanvasFrameBoxProps {
   frame: CanvasFrame;
   groupedNodeCount: number;
+  externalLinkCount?: number;
   isSelected: boolean;
   isDropTarget: boolean;
+  isProxyHighlighted?: boolean;
   isPresenting?: boolean;
   tool: InteractionTool;
   darkMode: boolean;
@@ -24,8 +26,10 @@ interface CanvasFrameBoxProps {
 export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
   frame,
   groupedNodeCount,
+  externalLinkCount = 0,
   isSelected,
   isDropTarget,
+  isProxyHighlighted = false,
   isPresenting = false,
   tool,
   darkMode,
@@ -73,7 +77,7 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
   const headerTint = mixHexColor(activeColor, surfaceBase, darkMode ? 0.28 : 0.17);
   const borderColor = hexToRgba(
     activeColor,
-    isSelected || isDropTarget ? 0.94 : darkMode ? 0.65 : 0.55
+    isSelected || isDropTarget || isProxyHighlighted ? 0.94 : darkMode ? 0.65 : 0.55
   );
   const headerTextClass = darkMode ? 'text-slate-100' : 'text-slate-900';
   const canInteractWithFrame = !isPresenting && tool !== 'pan';
@@ -85,33 +89,39 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
     onStartDrag(e, frame.id);
   };
 
+  const isCollapsed = Boolean(frame.collapsed);
+
   return (
     <div
       data-frame-id={frame.id}
       style={{
         transform: `translate3d(${frame.x}px, ${frame.y}px, 0)`,
         width: `${frame.width}px`,
-        height: `${frame.height}px`,
+        height: isCollapsed ? '42px' : `${frame.height}px`,
         backgroundColor: bodyTint,
         borderColor,
-        boxShadow: isDropTarget
+        boxShadow: isProxyHighlighted
+          ? `0 0 0 3px ${hexToRgba(activeColor, 0.34)}`
+          : isDropTarget
           ? `0 0 0 3px ${hexToRgba(activeColor, 0.26)}`
           : isSelected
           ? `0 0 0 2px ${hexToRgba(activeColor, 0.22)}`
           : undefined,
       }}
-      className={`group/frame absolute top-0 left-0 rounded-2xl border-[1.75px] transition-shadow duration-150 select-none pointer-events-none ${
+      className={`group/frame absolute top-0 left-0 rounded-2xl border-[1.75px] transition-all duration-150 select-none pointer-events-none ${
         colorPickerOpen ? 'z-30' : 'z-[3]'
       } ${isDropTarget ? 'border-dashed' : ''}`}
     >
-      {/* Top Frame Header Strip: Drag Handle + Direct Inline Name/Description Input + Instant Color Picker */}
+      {/* Top Frame Header Strip: Drag Handle + Direct Inline Name/Description Input + Dropup/Dropdown + Color Picker */}
       <div
         onPointerDown={handleFrameGripPointerDown}
         style={{
           backgroundColor: headerTint,
           borderBottomColor: hexToRgba(activeColor, darkMode ? 0.3 : 0.22),
         }}
-        className={`relative flex items-center justify-between gap-2 px-2.5 h-10 rounded-t-[14px] border-b ${
+        className={`relative flex items-center justify-between gap-2 px-2.5 h-10 ${
+          isCollapsed ? 'rounded-[14px]' : 'rounded-t-[14px] border-b'
+        } ${
           canInteractWithFrame
             ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
             : 'pointer-events-none'
@@ -147,22 +157,58 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
                 titleInputRef.current?.blur();
               }
             }}
-            className={`w-full min-w-[80px] bg-transparent border border-transparent hover:border-slate-400/40 focus:border-blue-500/70 focus:bg-white/85 dark:focus:bg-slate-900/85 rounded-md px-1.5 py-0.5 text-[13px] font-bold tracking-tight focus:outline-none transition-colors ${headerTextClass} placeholder:font-normal placeholder:opacity-60`}
+            className={`w-full min-w-[56px] bg-transparent border border-transparent hover:border-slate-400/40 focus:border-blue-500/70 focus:bg-white/85 dark:focus:bg-slate-900/85 rounded-md px-1.5 py-0.5 text-[13px] font-bold tracking-tight focus:outline-none transition-colors ${headerTextClass} placeholder:font-normal placeholder:opacity-60`}
           />
         </div>
 
         {/* Node Count & Instant Controls (Always accessible directly on the Frame view) */}
         <div className="flex items-center gap-1 shrink-0">
           <span
-            className={`text-[11px] font-mono tabular-nums whitespace-nowrap px-1 ${
+            className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums whitespace-nowrap px-1 ${
               darkMode ? 'text-slate-300/90' : 'text-slate-600'
             }`}
           >
-            {groupedNodeCount} node
+            <span>{groupedNodeCount} node</span>
+            {isCollapsed && externalLinkCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className="font-semibold"
+                  style={{ color: activeColor }}
+                  title={`${externalLinkCount} tautan terhubung ke luar frame`}
+                >
+                  {externalLinkCount} tautan
+                </span>
+              </>
+            )}
           </span>
 
           {!isPresenting && (
             <>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelect(frame.id);
+                  onUpdateFrame(frame.id, { collapsed: !isCollapsed }, true);
+                }}
+                title={isCollapsed ? 'Bentangkan Frame (Dropdown)' : 'Lipat Frame (Dropup)'}
+                aria-label={isCollapsed ? 'Bentangkan Frame (Dropdown)' : 'Lipat Frame (Dropup)'}
+                aria-expanded={!isCollapsed}
+                className={`w-7 h-7 rounded-lg inline-flex items-center justify-center transition-colors ${
+                  isCollapsed
+                    ? 'bg-white/80 dark:bg-slate-900/80 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60'
+                }`}
+              >
+                {isCollapsed ? (
+                  <ChevronDown className="w-4 h-4" />
+                ) : (
+                  <ChevronUp className="w-4 h-4" />
+                )}
+              </button>
+
               {/* Instant Color Swatch Picker directly on Frame */}
               <div ref={pickerWrapperRef} className="relative flex items-center">
                 <button
@@ -314,8 +360,8 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
         </div>
       </div>
 
-      {/* Interactive Thin Border Rails (allow grabbing any edge of the Frame to move the group without blocking interior pan/click) */}
-      {canInteractWithFrame && (
+      {/* Interactive Thin Border Rails (hidden while frame is collapsed into header bar) */}
+      {canInteractWithFrame && !isCollapsed && (
         <>
           <div
             onPointerDown={handleFrameGripPointerDown}
@@ -336,7 +382,7 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
       )}
 
       {/* Bottom-Right Resize Handle */}
-      {canInteractWithFrame && (
+      {canInteractWithFrame && !isCollapsed && (
         <button
           type="button"
           onPointerDown={(e) => {

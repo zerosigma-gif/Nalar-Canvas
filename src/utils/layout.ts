@@ -1330,7 +1330,9 @@ export function organizeBoardByTemplate(
     }
 
     // Avoid colliding with any top-level Frame (choose shortest clean non-overlapping shift)
-    const topLevelFrames = frames.filter((f) => !parentFrameOf.has(f.id));
+    const topLevelFrames = frames
+      .filter((f) => !parentFrameOf.has(f.id))
+      .map((f) => (f.collapsed ? { ...f, height: 42 } : f));
     const uBox = computeNodesBoundingBox(ungroupedNodes, nodePositions);
     if (uBox && topLevelFrames.length > 0) {
       const uRect = {

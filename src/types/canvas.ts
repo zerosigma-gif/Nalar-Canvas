@@ -115,6 +115,7 @@ export interface CanvasFrame {
   width: number;
   height: number;
   color: string;
+  collapsed?: boolean;
 }
 
 export type TemplateId =

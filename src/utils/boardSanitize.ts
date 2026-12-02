@@ -461,6 +461,7 @@ export function trySanitizeBoardDocument(
         width: clampFinite(f.width, 480, 220, 8000),
         height: clampFinite(f.height, 340, 160, 8000),
         color: safeHexColor(f.color, '#2563EB'),
+        ...(f.collapsed === true ? { collapsed: true } : {}),
       });
     }
   }

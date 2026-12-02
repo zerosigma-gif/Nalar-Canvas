@@ -162,6 +162,7 @@ export function createBlankFrame(partial: Partial<CanvasFrame> = {}): CanvasFram
     width: partial.width ?? 520,
     height: partial.height ?? 360,
     color: partial.color ?? '#2563EB',
+    ...(partial.collapsed ? { collapsed: true } : {}),
   };
 }
 

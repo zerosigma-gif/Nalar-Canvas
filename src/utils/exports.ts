@@ -16,6 +16,14 @@ import { jsPDF } from 'jspdf';
 import PptxGenJS from 'pptxgenjs';
 import { BoardDocument, CanvasEdge, CanvasNode } from '../types/canvas';
 import { isValidMediaUrl } from './boardSanitize';
+import {
+  buildFrameProxyLinks,
+  COLLAPSED_FRAME_HEIGHT,
+  computeProxyConnectorGeometry,
+  getVisibleFrames,
+  isNodeInsideFrame,
+} from './frameGrouping';
+import { estimateNodeHeight } from './layout';
 import { formatCellValue } from './tableFormat';
 import { hexToRgba, isDarkHexColor, mixHexColor, resolveBodyStyle } from './templates';
 import {
@@ -134,8 +142,16 @@ export async function renderBoardToCanvas(
   const measureCanvas = document.createElement('canvas');
   const mctx = measureCanvas.getContext('2d')!;
 
+  const collapsedExportFrames = (doc.frames ?? []).filter((f) => f.collapsed);
+  const exportNodes =
+    collapsedExportFrames.length > 0
+      ? doc.nodes.filter(
+          (node) => !collapsedExportFrames.some((f) => isNodeInsideFrame(node, f))
+        )
+      : doc.nodes;
+
   const boxes = new Map<string, NodeLayoutBox>();
-  for (const node of doc.nodes) {
+  for (const node of exportNodes) {
     const w = node.width || 248;
     const padX = 16;
     const innerW = w - padX * 2;
@@ -185,11 +201,14 @@ export async function renderBoardToCanvas(
     maxY = Math.max(maxY, box.node.y + box.h);
   }
 
-  for (const frame of doc.frames ?? []) {
+  const visibleExportFrames = getVisibleFrames(doc.frames ?? []);
+
+  for (const frame of visibleExportFrames) {
+    const fh = frame.collapsed ? COLLAPSED_FRAME_HEIGHT : frame.height;
     minX = Math.min(minX, frame.x);
     minY = Math.min(minY, frame.y);
     maxX = Math.max(maxX, frame.x + frame.width);
-    maxY = Math.max(maxY, frame.y + frame.height);
+    maxY = Math.max(maxY, frame.y + fh);
   }
 
   const timeframeGrid: TimeframeGrid | null =
@@ -475,14 +494,15 @@ export async function renderBoardToCanvas(
   }
 
   // Draw Grouping Frames above Timeframe/Fishbone backgrounds, behind Edges & Nodes
-  const exportFrames = [...(doc.frames ?? [])].sort(
+  const exportFrames = [...visibleExportFrames].sort(
     (a, b) => b.width * b.height - a.width * a.height
   );
   const frameBaseSurface = darkMode ? '#0F172A' : '#FFFFFF';
   for (const frame of exportFrames) {
     ctx.save();
     const activeColor = frame.color || '#2563EB';
-    drawRoundedRect(ctx, frame.x, frame.y, frame.width, frame.height, 14);
+    const fh = frame.collapsed ? COLLAPSED_FRAME_HEIGHT : frame.height;
+    drawRoundedRect(ctx, frame.x, frame.y, frame.width, fh, 14);
     ctx.fillStyle = mixHexColor(activeColor, frameBaseSurface, darkMode ? 0.15 : 0.085);
     ctx.fill();
     ctx.strokeStyle = hexToRgba(activeColor, darkMode ? 0.65 : 0.55);
@@ -493,13 +513,15 @@ export async function renderBoardToCanvas(
     ctx.save();
     ctx.clip();
     ctx.fillStyle = mixHexColor(activeColor, frameBaseSurface, darkMode ? 0.28 : 0.17);
-    ctx.fillRect(frame.x, frame.y, frame.width, 36);
-    ctx.strokeStyle = hexToRgba(activeColor, darkMode ? 0.3 : 0.22);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(frame.x, frame.y + 36);
-    ctx.lineTo(frame.x + frame.width, frame.y + 36);
-    ctx.stroke();
+    ctx.fillRect(frame.x, frame.y, frame.width, frame.collapsed ? fh : 36);
+    if (!frame.collapsed) {
+      ctx.strokeStyle = hexToRgba(activeColor, darkMode ? 0.3 : 0.22);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(frame.x, frame.y + 36);
+      ctx.lineTo(frame.x + frame.width, frame.y + 36);
+      ctx.stroke();
+    }
 
     ctx.fillStyle = darkMode ? '#F1F5F9' : '#0F172A';
     ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
@@ -648,6 +670,100 @@ export async function renderBoardToCanvas(
       ctx.arc(junctionPoint.x, junctionPoint.y, 4, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  // Draw Representative Proxy Links between external nodes and collapsed Frames
+  const exportVisibleNodeIds = new Set(boxes.keys());
+  const { proxyLinks } = buildFrameProxyLinks({
+    nonCollapsedNodes: doc.nodes,
+    visibleNodeIds: exportVisibleNodeIds,
+    visibleFrames: visibleExportFrames,
+    edges: doc.edges,
+    getNodeHeight: (node) => boxes.get(node.id)?.h ?? estimateNodeHeight(node),
+  });
+
+  for (const link of proxyLinks) {
+    const geom = computeProxyConnectorGeometry(
+      link.source.rect,
+      link.target.rect,
+      link.style
+    );
+    ctx.save();
+    ctx.strokeStyle = link.color;
+    ctx.fillStyle = link.color;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(geom.p1.x, geom.p1.y);
+    if (geom.elbowPoints) {
+      for (const pt of geom.elbowPoints) {
+        ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.lineTo(geom.p2.x, geom.p2.y);
+    } else if (geom.c1 && geom.c2) {
+      ctx.bezierCurveTo(
+        geom.c1.x,
+        geom.c1.y,
+        geom.c2.x,
+        geom.c2.y,
+        geom.p2.x,
+        geom.p2.y
+      );
+    } else {
+      ctx.lineTo(geom.p2.x, geom.p2.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const drawEndpointAnchor = (kind: 'node' | 'frame', pt: { x: number; y: number }) => {
+      if (kind === 'frame') {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = darkMode ? '#0F172A' : '#FFFFFF';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = link.color;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = link.color;
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+        ctx.fillStyle = link.color;
+        ctx.fill();
+      }
+    };
+    drawEndpointAnchor(link.source.kind, geom.p1);
+    drawEndpointAnchor(link.target.kind, geom.p2);
+
+    const badgeLabel = `${link.count} tautan`;
+    ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
+    const textW = ctx.measureText(badgeLabel).width;
+    const badgeW = Math.max(58, textW + 18);
+    const badgeH = 22;
+    drawRoundedRect(
+      ctx,
+      geom.midX - badgeW / 2,
+      geom.midY - badgeH / 2,
+      badgeW,
+      badgeH,
+      badgeH / 2
+    );
+    ctx.fillStyle = darkMode ? '#0F172A' : '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = link.color;
+    ctx.stroke();
+
+    ctx.fillStyle = darkMode ? '#F1F5F9' : '#0F172A';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeLabel, geom.midX, geom.midY + 0.5);
+    ctx.restore();
   }
 
   // Draw nodes

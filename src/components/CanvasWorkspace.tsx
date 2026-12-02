@@ -10,7 +10,14 @@ import {
 } from '../types/canvas';
 import { CanvasFrameBox } from './CanvasFrameBox';
 import { CanvasNodeCard } from './CanvasNodeCard';
-import { findEnclosingFrame, getGroupedNodesInFrame } from '../utils/frameGrouping';
+import {
+  buildFrameProxyLinks,
+  computeProxyConnectorGeometry,
+  findEnclosingFrame,
+  getGroupedNodesInFrame,
+  getVisibleFrames,
+  isNodeInsideFrame,
+} from '../utils/frameGrouping';
 import { estimateNodeHeight } from '../utils/layout';
 import { computeTimeframeGrid } from '../utils/timeframe';
 
@@ -95,6 +102,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [spacePressed, setSpacePressed] = useState(false);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [hoveredDeleteEdgeId, setHoveredDeleteEdgeId] = useState<string | null>(null);
+  const [hoveredProxyKey, setHoveredProxyKey] = useState<string | null>(null);
   const [dropTargetFrameId, setDropTargetFrameId] = useState<string | null>(null);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
 
@@ -163,8 +171,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
   }, []);
 
-  // Compute collapsed subtrees so hidden descendants do not render
-  const { visibleNodes, childCounts } = useMemo(() => {
+  // Compute collapsed subtrees and collapsed frames so hidden contents do not render
+  const { nonCollapsedNodes, visibleNodes, childCounts } = useMemo(() => {
     const childrenByParent = new Map<string, string[]>();
     for (const n of nodes) {
       if (n.parentId) {
@@ -196,11 +204,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       counts.set(pid, kids.length);
     }
 
+    const nonCollapsedNodes = nodes.filter((n) => !hiddenIds.has(n.id));
+    const collapsedFramesList = frames.filter((f) => f.collapsed);
+    const visibleNodes =
+      collapsedFramesList.length > 0
+        ? nonCollapsedNodes.filter(
+            (n) => !collapsedFramesList.some((f) => isNodeInsideFrame(n, f))
+          )
+        : nonCollapsedNodes;
+
     return {
-      visibleNodes: nodes.filter((n) => !hiddenIds.has(n.id)),
+      nonCollapsedNodes,
+      visibleNodes,
       childCounts: counts,
     };
-  }, [nodes]);
+  }, [frames, nodes]);
 
   const visibleNodeMap = useMemo(() => {
     const m = new Map<string, CanvasNode>();
@@ -339,7 +357,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (isPresenting) return;
       const frame = frames.find((f) => f.id === frameId);
       if (!frame) return;
-      const grouped = getGroupedNodesInFrame(frame, visibleNodes).map((n) => ({
+      const grouped = getGroupedNodesInFrame(frame, nodes).map((n) => ({
         id: n.id,
         origX: n.x,
         origY: n.y,
@@ -356,7 +374,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         groupedNodes: grouped,
       };
     },
-    [frames, isPresenting, visibleNodes]
+    [frames, isPresenting, nodes]
   );
 
   const handleStartFrameResize = useCallback(
@@ -423,7 +441,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (frames.length > 0) {
         const dragged = nodes.find((n) => n.id === active.nodeId);
         if (dragged) {
-          const hit = findEnclosingFrame({ ...dragged, x: nextX, y: nextY }, frames);
+          const hit = findEnclosingFrame(
+            { ...dragged, x: nextX, y: nextY },
+            frames.filter((f) => !f.collapsed)
+          );
           setDropTargetFrameId(hit ? hit.id : null);
         }
       }
@@ -533,19 +554,38 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return computeTimeframeGrid(visibleNodes);
   }, [templateId, visibleNodes]);
 
+  const visibleFrames = useMemo(() => getVisibleFrames(frames), [frames]);
+
+  const { proxyLinks, externalLinkCounts } = useMemo(() => {
+    const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
+    return buildFrameProxyLinks({
+      nonCollapsedNodes,
+      visibleNodeIds,
+      visibleFrames,
+      edges,
+      getNodeHeight,
+    });
+  }, [edges, getNodeHeight, nonCollapsedNodes, visibleFrames, visibleNodes]);
+
+  const hoveredProxyFrameIds = useMemo(() => {
+    if (!hoveredProxyKey) return new Set<string>();
+    const match = proxyLinks.find((l) => l.key === hoveredProxyKey);
+    return new Set(match ? match.involvedFrameIds : []);
+  }, [hoveredProxyKey, proxyLinks]);
+
   const frameNodeCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const f of frames) {
-      counts.set(f.id, getGroupedNodesInFrame(f, visibleNodes).length);
+      counts.set(f.id, getGroupedNodesInFrame(f, nonCollapsedNodes).length);
     }
     return counts;
-  }, [frames, visibleNodes]);
+  }, [frames, nonCollapsedNodes]);
 
   // Paint larger outer Frames first so smaller nested Frames render crisply on top
   const orderedFrames = useMemo(
     () =>
-      [...frames].sort((a, b) => b.width * b.height - a.width * a.height),
-    [frames]
+      [...visibleFrames].sort((a, b) => b.width * b.height - a.width * a.height),
+    [visibleFrames]
   );
 
   const svgBounds = useMemo(() => {
@@ -559,11 +599,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       maxX = Math.max(maxX, n.x + n.width + 400);
       maxY = Math.max(maxY, n.y + 600);
     }
-    for (const f of frames) {
+    for (const f of visibleFrames) {
+      const fh = f.collapsed ? 42 : f.height;
       minX = Math.min(minX, f.x - 300);
       minY = Math.min(minY, f.y - 300);
       maxX = Math.max(maxX, f.x + f.width + 300);
-      maxY = Math.max(maxY, f.y + f.height + 300);
+      maxY = Math.max(maxY, f.y + fh + 300);
     }
     if (timeframeGrid) {
       minX = Math.min(minX, timeframeGrid.originX - 200);
@@ -888,8 +929,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             key={frame.id}
             frame={frame}
             groupedNodeCount={frameNodeCounts.get(frame.id) ?? 0}
+            externalLinkCount={externalLinkCounts.get(frame.id) ?? 0}
             isSelected={selectedFrameId === frame.id}
             isDropTarget={dropTargetFrameId === frame.id}
+            isProxyHighlighted={hoveredProxyFrameIds.has(frame.id)}
             isPresenting={isPresenting}
             tool={tool}
             darkMode={darkMode}
@@ -1122,6 +1165,179 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     </g>
                   </g>
                 )}
+              </g>
+            );
+          })}
+          {/* Representative Links ("Perwakilan Penautan") between external nodes and collapsed Frames */}
+          {proxyLinks.map((link) => {
+            const geom = computeProxyConnectorGeometry(
+              link.source.rect,
+              link.target.rect,
+              link.style
+            );
+            const isHoveredProxy = hoveredProxyKey === link.key;
+            const badgeLabel = `${link.count} tautan`;
+            const badgeW = 24 + badgeLabel.length * 6.2;
+            const badgeH = 22;
+            const handleExpandProxyFrames = (e: React.SyntheticEvent) => {
+              if (isPresenting || tool === 'pan' || spacePressed) return;
+              e.stopPropagation();
+              setHoveredProxyKey(null);
+              for (const fid of link.involvedFrameIds) {
+                onUpdateFrame(fid, { collapsed: false }, true);
+              }
+              if (link.involvedFrameIds[0]) {
+                onSelectFrame(link.involvedFrameIds[0]);
+              }
+            };
+            const proxyTooltip = `Perwakilan penautan ke ${link.involvedFrameTitles.join(' & ')} (${badgeLabel}) — klik untuk bentangkan frame`;
+
+            return (
+              <g key={`proxy-${link.key}`} className="pointer-events-auto">
+                <path
+                  d={geom.pathD}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={18}
+                  className={isPresenting ? 'pointer-events-none' : 'cursor-pointer'}
+                  onMouseEnter={() => setHoveredProxyKey(link.key)}
+                  onMouseLeave={() => setHoveredProxyKey(null)}
+                  onPointerDown={(e) => {
+                    if (!isPresenting && tool !== 'pan' && !spacePressed && e.button === 0) {
+                      e.stopPropagation();
+                    }
+                  }}
+                  onClick={handleExpandProxyFrames}
+                >
+                  <title>{proxyTooltip}</title>
+                </path>
+
+                {isHoveredProxy && (
+                  <path
+                    d={geom.pathD}
+                    fill="none"
+                    stroke={link.color}
+                    strokeOpacity={0.22}
+                    strokeWidth={8}
+                    strokeLinecap="round"
+                    className="pointer-events-none"
+                  />
+                )}
+
+                <path
+                  d={geom.pathD}
+                  fill="none"
+                  stroke={link.color}
+                  strokeWidth={isHoveredProxy ? 2.8 : 2.2}
+                  strokeDasharray="6 4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="pointer-events-none transition-all"
+                />
+
+                {/* Source border anchor (double-ring socket for collapsed frame, dot for node) */}
+                {link.source.kind === 'frame' ? (
+                  <g className="pointer-events-none">
+                    <circle
+                      cx={geom.p1.x}
+                      cy={geom.p1.y}
+                      r={5.5}
+                      fill={darkMode ? '#0F172A' : '#FFFFFF'}
+                      stroke={link.color}
+                      strokeWidth={2}
+                    />
+                    <circle cx={geom.p1.x} cy={geom.p1.y} r={2.2} fill={link.color} />
+                  </g>
+                ) : (
+                  <circle
+                    cx={geom.p1.x}
+                    cy={geom.p1.y}
+                    r={3}
+                    fill={link.color}
+                    className="pointer-events-none"
+                  />
+                )}
+
+                {/* Target border anchor (double-ring socket for collapsed frame, dot for node) */}
+                {link.target.kind === 'frame' ? (
+                  <g className="pointer-events-none">
+                    <circle
+                      cx={geom.p2.x}
+                      cy={geom.p2.y}
+                      r={5.5}
+                      fill={darkMode ? '#0F172A' : '#FFFFFF'}
+                      stroke={link.color}
+                      strokeWidth={2}
+                    />
+                    <circle cx={geom.p2.x} cy={geom.p2.y} r={2.2} fill={link.color} />
+                  </g>
+                ) : (
+                  <circle
+                    cx={geom.p2.x}
+                    cy={geom.p2.y}
+                    r={3}
+                    fill={link.color}
+                    className="pointer-events-none"
+                  />
+                )}
+
+                {/* Interactive representative link pill badge (clicks expand collapsed frame) */}
+                <g
+                  role={isPresenting ? undefined : 'button'}
+                  tabIndex={isPresenting ? undefined : 0}
+                  aria-label={proxyTooltip}
+                  transform={`translate(${geom.midX}, ${geom.midY}) scale(${isHoveredProxy ? 1.06 : 1})`}
+                  style={{ pointerEvents: isPresenting ? 'none' : 'all' }}
+                  onMouseEnter={() => setHoveredProxyKey(link.key)}
+                  onMouseLeave={() => setHoveredProxyKey(null)}
+                  onPointerDown={(e) => {
+                    if (!isPresenting) e.stopPropagation();
+                  }}
+                  onClick={handleExpandProxyFrames}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleExpandProxyFrames(e);
+                    }
+                  }}
+                  className={isPresenting ? 'pointer-events-none' : 'cursor-pointer'}
+                >
+                  <title>{proxyTooltip}</title>
+                  <rect
+                    x={-badgeW / 2}
+                    y={-badgeH / 2}
+                    width={badgeW}
+                    height={badgeH}
+                    rx={badgeH / 2}
+                    fill={isHoveredProxy ? link.color : darkMode ? '#0F172A' : '#FFFFFF'}
+                    stroke={link.color}
+                    strokeWidth={1.5}
+                  />
+                  {/* Mini link icon on left side of badge */}
+                  <g
+                    transform={`translate(${-badgeW / 2 + 12}, 0)`}
+                    fill="none"
+                    stroke={isHoveredProxy ? '#FFFFFF' : link.color}
+                    strokeWidth={1.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M-2.2 1.2 L-3.2 2.2 A2.1 2.1 0 0 0 -0.2 5.2 L1.4 3.6 A2.1 2.1 0 0 0 1.4 0.6" transform="translate(0 -2.4)" />
+                    <path d="M2.2 -1.2 L3.2 -2.2 A2.1 2.1 0 0 0 0.2 -5.2 L-1.4 -3.6 A2.1 2.1 0 0 0 -1.4 -0.6" transform="translate(0 2.4)" />
+                  </g>
+                  <text
+                    x={7}
+                    y={0.5}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill={isHoveredProxy ? '#FFFFFF' : darkMode ? '#F1F5F9' : '#0F172A'}
+                    fontSize={10.5}
+                    fontWeight={700}
+                    fontFamily='"Plus Jakarta Sans", sans-serif'
+                  >
+                    {badgeLabel}
+                  </text>
+                </g>
               </g>
             );
           })}
