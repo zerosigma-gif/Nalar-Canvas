@@ -127,6 +127,32 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+export function mixHexColor(hex: string, baseHex: string, ratio: number): string {
+  const parseRgb = (input: string, fallback: [number, number, number]): [number, number, number] => {
+    const cleaned = (input || '').trim().replace('#', '');
+    const full =
+      cleaned.length === 3
+        ? cleaned
+            .split('')
+            .map((c) => c + c)
+            .join('')
+        : cleaned;
+    if (!/^[0-9a-fA-F]{6}$/.test(full)) return fallback;
+    return [
+      parseInt(full.slice(0, 2), 16),
+      parseInt(full.slice(2, 4), 16),
+      parseInt(full.slice(4, 6), 16),
+    ];
+  };
+  const t = Math.max(0, Math.min(1, ratio));
+  const [r1, g1, b1] = parseRgb(hex, [37, 99, 235]);
+  const [r2, g2, b2] = parseRgb(baseHex, [255, 255, 255]);
+  const r = Math.round(r2 + (r1 - r2) * t);
+  const g = Math.round(g2 + (g1 - g2) * t);
+  const b = Math.round(b2 + (b1 - b2) * t);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 export function createBlankFrame(partial: Partial<CanvasFrame> = {}): CanvasFrame {
   return {
     id: partial.id ?? `frame-${crypto.randomUUID().slice(0, 8)}`,

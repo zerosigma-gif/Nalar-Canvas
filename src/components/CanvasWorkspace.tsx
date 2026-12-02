@@ -493,6 +493,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return counts;
   }, [frames, visibleNodes]);
 
+  // Paint larger outer Frames first so smaller nested Frames render crisply on top
+  const orderedFrames = useMemo(
+    () =>
+      [...frames].sort((a, b) => b.width * b.height - a.width * a.height),
+    [frames]
+  );
+
   const svgBounds = useMemo(() => {
     let minX = -1200;
     let minY = -900;
@@ -559,42 +566,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           isPresenting && !isDraggingCanvas ? 'transition-transform duration-500 ease-out' : ''
         }`}
       >
-        {/* Grouping Frames Layer (renders behind edges & nodes so grouped nodes sit cleanly inside) */}
-        {frames.map((frame) => (
-          <CanvasFrameBox
-            key={frame.id}
-            frame={frame}
-            groupedNodeCount={frameNodeCounts.get(frame.id) ?? 0}
-            isSelected={selectedFrameId === frame.id}
-            isDropTarget={dropTargetFrameId === frame.id}
-            isPresenting={isPresenting}
-            tool={tool}
-            darkMode={darkMode}
-            onSelect={onSelectFrame}
-            onStartDrag={handleStartFrameDrag}
-            onStartResize={handleStartFrameResize}
-            onUpdateFrame={onUpdateFrame}
-            onFitToNodes={onFitFrameToNodes}
-            onOrganizeFrame={onOrganizeFrame}
-            onDeleteFrame={onDeleteFrame}
-          />
-        ))}
-
-        {/* SVG Edges Layer */}
-        <svg
-          className="relative z-[5] pointer-events-none"
-          style={{
-            left: `${svgBounds.minX}px`,
-            top: `${svgBounds.minY}px`,
-            width: `${svgBounds.width}px`,
-            height: `${svgBounds.height}px`,
-            overflow: 'visible',
-          }}
-          viewBox={`${svgBounds.minX} ${svgBounds.minY} ${svgBounds.width} ${svgBounds.height}`}
-        >
-          {/* Timeframe Imaginary Grid: Month Frame Dividers, Day Columns & Hour Rows */}
-          {timeframeGrid && (
-            <g className="pointer-events-none select-none">
+        {/* Background Template Layer (Timeframe Linimasa grid & Fishbone spine strictly BEHIND Frames) */}
+        {(timeframeGrid || fishboneSpine) && (
+          <svg
+            className="absolute z-[1] pointer-events-none"
+            style={{
+              left: `${svgBounds.minX}px`,
+              top: `${svgBounds.minY}px`,
+              width: `${svgBounds.width}px`,
+              height: `${svgBounds.height}px`,
+              overflow: 'visible',
+            }}
+            viewBox={`${svgBounds.minX} ${svgBounds.minY} ${svgBounds.width} ${svgBounds.height}`}
+          >
+            {/* Timeframe Imaginary Grid: Month Frame Dividers, Day Columns & Hour Rows */}
+            {timeframeGrid && (
+              <g className="pointer-events-none select-none">
               {/* Outer matrix frame backdrop */}
               <rect
                 x={timeframeGrid.originX}
@@ -822,18 +809,54 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             </g>
           )}
 
-          {/* Fishbone central spine */}
-          {fishboneSpine && (
-            <line
-              x1={fishboneSpine.x1}
-              y1={fishboneSpine.y}
-              x2={fishboneSpine.x2}
-              y2={fishboneSpine.y}
-              stroke={darkMode ? '#64748B' : '#334155'}
-              strokeWidth={3}
-              strokeLinecap="round"
-            />
-          )}
+            {/* Fishbone central spine */}
+            {fishboneSpine && (
+              <line
+                x1={fishboneSpine.x1}
+                y1={fishboneSpine.y}
+                x2={fishboneSpine.x2}
+                y2={fishboneSpine.y}
+                stroke={darkMode ? '#64748B' : '#334155'}
+                strokeWidth={3}
+                strokeLinecap="round"
+              />
+            )}
+          </svg>
+        )}
+
+        {/* Grouping Frames Layer (above Timeframe background, behind connector edges & nodes) */}
+        {orderedFrames.map((frame) => (
+          <CanvasFrameBox
+            key={frame.id}
+            frame={frame}
+            groupedNodeCount={frameNodeCounts.get(frame.id) ?? 0}
+            isSelected={selectedFrameId === frame.id}
+            isDropTarget={dropTargetFrameId === frame.id}
+            isPresenting={isPresenting}
+            tool={tool}
+            darkMode={darkMode}
+            onSelect={onSelectFrame}
+            onStartDrag={handleStartFrameDrag}
+            onStartResize={handleStartFrameResize}
+            onUpdateFrame={onUpdateFrame}
+            onFitToNodes={onFitFrameToNodes}
+            onOrganizeFrame={onOrganizeFrame}
+            onDeleteFrame={onDeleteFrame}
+          />
+        ))}
+
+        {/* Foreground SVG Edges Layer */}
+        <svg
+          className="absolute z-[5] pointer-events-none"
+          style={{
+            left: `${svgBounds.minX}px`,
+            top: `${svgBounds.minY}px`,
+            width: `${svgBounds.width}px`,
+            height: `${svgBounds.height}px`,
+            overflow: 'visible',
+          }}
+          viewBox={`${svgBounds.minX} ${svgBounds.minY} ${svgBounds.width} ${svgBounds.height}`}
+        >
 
           {edges.map((edge) => {
             const src = visibleNodeMap.get(edge.sourceId);

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, GripVertical, Palette, Scan, Trash2, Workflow } from 'lucide-react';
 import { CanvasFrame, InteractionTool } from '../types/canvas';
-import { FRAME_COLOR_PRESETS, hexToRgba, isDarkHexColor } from '../utils/templates';
+import { FRAME_COLOR_PRESETS, hexToRgba, isDarkHexColor, mixHexColor } from '../utils/templates';
 
 interface CanvasFrameBoxProps {
   frame: CanvasFrame;
@@ -64,14 +64,16 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
   }, [colorPickerOpen]);
 
   const activeColor = frame.color || '#2563EB';
-  const bodyTint = hexToRgba(
+  const surfaceBase = darkMode ? '#0F172A' : '#FFFFFF';
+  const bodyTint = mixHexColor(
     activeColor,
-    isDropTarget ? (darkMode ? 0.16 : 0.11) : darkMode ? 0.09 : 0.055
+    surfaceBase,
+    isDropTarget ? (darkMode ? 0.24 : 0.14) : darkMode ? 0.15 : 0.085
   );
-  const headerTint = hexToRgba(activeColor, darkMode ? 0.22 : 0.13);
+  const headerTint = mixHexColor(activeColor, surfaceBase, darkMode ? 0.28 : 0.17);
   const borderColor = hexToRgba(
     activeColor,
-    isSelected || isDropTarget ? 0.92 : darkMode ? 0.55 : 0.45
+    isSelected || isDropTarget ? 0.94 : darkMode ? 0.65 : 0.55
   );
   const headerTextClass = darkMode ? 'text-slate-100' : 'text-slate-900';
   const canInteractWithFrame = !isPresenting && tool !== 'pan';
@@ -99,7 +101,7 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
           : undefined,
       }}
       className={`group/frame absolute top-0 left-0 rounded-2xl border-[1.75px] transition-shadow duration-150 select-none pointer-events-none ${
-        colorPickerOpen ? 'z-30' : isSelected ? 'z-[3]' : 'z-[2]'
+        colorPickerOpen ? 'z-30' : 'z-[3]'
       } ${isDropTarget ? 'border-dashed' : ''}`}
     >
       {/* Top Frame Header Strip: Drag Handle + Direct Inline Name/Description Input + Instant Color Picker */}
