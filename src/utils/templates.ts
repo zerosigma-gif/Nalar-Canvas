@@ -1,6 +1,7 @@
 import {
   BoardDocument,
   CanvasEdge,
+  CanvasFrame,
   CanvasNode,
   ConnectorStyle,
   DynamicTableData,
@@ -97,6 +98,46 @@ export const ACCENT_COLORS = [
   '#0891B2',
   '#475569',
 ];
+
+export const FRAME_COLOR_PRESETS = [
+  { name: 'Biru Fokus', value: '#2563EB' },
+  { name: 'Zamrud', value: '#059669' },
+  { name: 'Amber', value: '#D97706' },
+  { name: 'Violet', value: '#7C3AED' },
+  { name: 'Sian', value: '#0891B2' },
+  { name: 'Mawar', value: '#E11D48' },
+  { name: 'Batu Netral', value: '#475569' },
+];
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const cleaned = (hex || '#2563EB').trim().replace('#', '');
+  const full =
+    cleaned.length === 3
+      ? cleaned
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : cleaned;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) {
+    return `rgba(37, 99, 235, ${alpha})`;
+  }
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function createBlankFrame(partial: Partial<CanvasFrame> = {}): CanvasFrame {
+  return {
+    id: partial.id ?? `frame-${crypto.randomUUID().slice(0, 8)}`,
+    title: partial.title ?? 'Grup Frame Baru',
+    x: partial.x ?? -260,
+    y: partial.y ?? -180,
+    width: partial.width ?? 520,
+    height: partial.height ?? 360,
+    color: partial.color ?? '#2563EB',
+  };
+}
 
 export function formatStamp(date: Date, format: StampFormat): string {
   const days = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
@@ -777,6 +818,7 @@ export function buildTemplateBoard(templateId: TemplateId, existingId?: string):
     templateId: 'mind-mapping',
     nodes,
     edges,
+    frames: [],
     updatedAt: Date.now(),
   };
 }
@@ -788,6 +830,7 @@ export function buildFromScratchBoard(existingId?: string): BoardDocument {
     templateId: 'mind-mapping',
     nodes: [],
     edges: [],
+    frames: [],
     updatedAt: Date.now(),
   };
 }

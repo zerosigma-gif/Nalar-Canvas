@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Map as MapIcon, Minimize2 } from 'lucide-react';
-import { CanvasEdge, CanvasNode } from '../types/canvas';
+import { CanvasEdge, CanvasFrame, CanvasNode } from '../types/canvas';
 import { estimateNodeHeight } from '../utils/layout';
 
 interface CanvasMinimapProps {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  frames?: CanvasFrame[];
   selectedNodeId: string | null;
+  selectedFrameId?: string | null;
   pan: { x: number; y: number };
   zoom: number;
   darkMode: boolean;
@@ -21,7 +23,9 @@ const getBottomBarH = (w: number) => (w < 768 ? 68 : 72);
 export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
   nodes,
   edges,
+  frames = [],
   selectedNodeId,
+  selectedFrameId = null,
   pan,
   zoom,
   darkMode,
@@ -102,6 +106,13 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
       maxY = Math.max(maxY, n.y + h);
     }
 
+    for (const f of frames) {
+      minX = Math.min(minX, f.x);
+      minY = Math.min(minY, f.y);
+      maxX = Math.max(maxX, f.x + f.width);
+      maxY = Math.max(maxY, f.y + f.height);
+    }
+
     const pad = 140;
     minX -= pad;
     minY -= pad;
@@ -118,7 +129,7 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
     const offsetY = (MINIMAP_H - drawnH) / 2 - minY * scale;
 
     return { scale, offsetX, offsetY };
-  }, [visibleNodes, vpWorld]);
+  }, [frames, visibleNodes, vpWorld]);
 
   const nodeMap = useMemo(() => {
     const m = new Map<string, { cx: number; cy: number; h: number; node: CanvasNode }>();
@@ -210,6 +221,31 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
         }}
         className="block cursor-crosshair bg-slate-50/70 dark:bg-slate-950/60"
       >
+        {/* Frames */}
+        {frames.map((f) => {
+          const x = f.x * bounds.scale + bounds.offsetX;
+          const y = f.y * bounds.scale + bounds.offsetY;
+          const w = Math.max(6, f.width * bounds.scale);
+          const h = Math.max(5, f.height * bounds.scale);
+          const isSelected = f.id === selectedFrameId;
+          return (
+            <rect
+              key={f.id}
+              x={x}
+              y={y}
+              width={w}
+              height={h}
+              rx={2}
+              fill={f.color || '#2563EB'}
+              fillOpacity={isSelected ? 0.2 : 0.1}
+              stroke={f.color || '#2563EB'}
+              strokeOpacity={isSelected ? 0.95 : 0.65}
+              strokeWidth={isSelected ? 1.3 : 0.9}
+              strokeDasharray="2 2"
+            />
+          );
+        })}
+
         {/* Edges */}
         {edges.map((edge) => {
           const s = nodeMap.get(edge.sourceId);

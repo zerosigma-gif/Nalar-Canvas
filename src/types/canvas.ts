@@ -107,6 +107,16 @@ export interface CanvasEdge {
   style: ConnectorStyle;
 }
 
+export interface CanvasFrame {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+}
+
 export type TemplateId =
   | 'mind-mapping'
   | 'fishbone'
@@ -121,6 +131,7 @@ export interface BoardDocument {
   templateId: TemplateId;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  frames?: CanvasFrame[];
   updatedAt: number;
 }
 

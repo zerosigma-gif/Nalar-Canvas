@@ -1,6 +1,7 @@
 import type {
   BoardDocument,
   CanvasEdge,
+  CanvasFrame,
   CanvasNode,
   ColumnFormat,
   ConnectorStyle,
@@ -22,6 +23,7 @@ const DATA_IMAGE_REGEX =
 
 const MAX_NODES = 2000;
 const MAX_EDGES = 4000;
+const MAX_FRAMES = 200;
 const MAX_DATA_URL_LENGTH = 2_500_000;
 const MAX_HTTPS_URL_LENGTH = 2048;
 
@@ -305,6 +307,7 @@ export function trySanitizeBoardDocument(
   if (!isPlainObject(raw)) return null;
   if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) return null;
   if (raw.nodes.length > MAX_NODES || raw.edges.length > MAX_EDGES) return null;
+  if (Array.isArray(raw.frames) && raw.frames.length > MAX_FRAMES) return null;
 
   let docId = '';
   if (typeof raw.id === 'string' && ROOM_ID_REGEX.test(raw.id.trim())) {
@@ -438,6 +441,30 @@ export function trySanitizeBoardDocument(
     });
   }
 
+  const frames: CanvasFrame[] = [];
+  const seenFrameIds = new Set<string>();
+  if (Array.isArray(raw.frames)) {
+    for (let i = 0; i < raw.frames.length; i++) {
+      const f = raw.frames[i];
+      if (!isPlainObject(f)) continue;
+      let id = sanitizeSafeId(f.id, 'frame', i);
+      if (seenFrameIds.has(id)) {
+        id = `${id.slice(0, 68)}-${i}`;
+      }
+      seenFrameIds.add(id);
+
+      frames.push({
+        id,
+        title: typeof f.title === 'string' ? f.title.slice(0, 160) : 'Grup Frame',
+        x: clampFinite(f.x, 0, -1_000_000, 1_000_000),
+        y: clampFinite(f.y, 0, -1_000_000, 1_000_000),
+        width: clampFinite(f.width, 480, 220, 8000),
+        height: clampFinite(f.height, 340, 160, 8000),
+        color: safeHexColor(f.color, '#2563EB'),
+      });
+    }
+  }
+
   const updatedAt =
     typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
       ? raw.updatedAt
@@ -449,6 +476,7 @@ export function trySanitizeBoardDocument(
     templateId,
     nodes,
     edges,
+    frames,
     updatedAt,
   };
 }
@@ -465,6 +493,7 @@ export function sanitizeBoardDocument(
     templateId: 'mind-mapping',
     nodes: [],
     edges: [],
+    frames: [],
     updatedAt: Date.now(),
   };
 }

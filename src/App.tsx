@@ -20,6 +20,7 @@ import { Clock3, AlertTriangle, PlusCircle, RefreshCw, Save, Upload, X } from 'l
 import {
   BoardDocument,
   CanvasEdge,
+  CanvasFrame,
   CanvasNode,
   CollaboratorPresence,
   ConnectorStyle,
@@ -56,10 +57,16 @@ import {
 import {
   buildFromScratchBoard,
   buildTemplateBoard,
+  createBlankFrame,
   createBlankNode,
   createDefaultTable,
   formatStamp,
+  FRAME_COLOR_PRESETS,
 } from './utils/templates';
+import {
+  computeFitBoundsForNodes,
+  getGroupedNodesInFrame,
+} from './utils/frameGrouping';
 import {
   buildPresentationOrder,
   estimateNodeHeight,
@@ -199,12 +206,15 @@ export default function App() {
   const [tool, setTool] = useState<InteractionTool>('select');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
   const [activeTextTarget, setActiveTextTarget] = useState<NodeTextTarget>('title');
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [autoOrganize, setAutoOrganize] = useState<boolean>(false);
   const autoOrganizeRef = useRef(autoOrganize);
   autoOrganizeRef.current = autoOrganize;
   const edgeColorHistoryTimerRef = useRef<number | null>(null);
+  const frameEditHistoryTimerRef = useRef<number | null>(null);
+  const frameDragOriginBoardRef = useRef<BoardDocument | null>(null);
 
   // Modals
   const [showTemplates, setShowTemplates] = useState(false);
@@ -1203,6 +1213,234 @@ export default function App() {
     [commitBoardChange]
   );
 
+  // Frame CRUD & Grouping Handlers
+  const handleAddFrame = useCallback(() => {
+    const existingFrames = boardRef.current.frames ?? [];
+    const presetColor =
+      FRAME_COLOR_PRESETS[existingFrames.length % FRAME_COLOR_PRESETS.length].value;
+    const selected = selectedNodeId
+      ? boardRef.current.nodes.find((n) => n.id === selectedNodeId)
+      : null;
+
+    let bounds: { x: number; y: number; width: number; height: number };
+    if (selected) {
+      const fitted = computeFitBoundsForNodes([selected], {
+        top: 68,
+        right: 48,
+        bottom: 48,
+        left: 48,
+      });
+      bounds = fitted
+        ? {
+            x: fitted.x,
+            y: fitted.y,
+            width: Math.max(420, fitted.width),
+            height: Math.max(300, fitted.height),
+          }
+        : { x: selected.x - 48, y: selected.y - 68, width: 420, height: 300 };
+    } else {
+      const w = window.innerWidth;
+      const isMobile = w < 768;
+      const h = Math.max(200, window.innerHeight - 56 - (isMobile ? 68 : 72));
+      const defaultW = Math.min(540, Math.max(320, Math.round(w * 0.65 / zoom)));
+      const defaultH = 360;
+      const jitter = (existingFrames.length % 4) * 20;
+      bounds = {
+        x: Math.round((w / 2 - pan.x) / zoom - defaultW / 2 + jitter),
+        y: Math.round((h / 2 - pan.y) / zoom - defaultH / 2 + jitter),
+        width: defaultW,
+        height: defaultH,
+      };
+    }
+
+    const frame = createBlankFrame({
+      ...bounds,
+      title: `Grup Frame ${existingFrames.length + 1}`,
+      color: presetColor,
+    });
+
+    commitBoardChange((prev) => ({
+      ...prev,
+      frames: [...(prev.frames ?? []), frame],
+    }));
+    setSelectedFrameId(frame.id);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setTool('select');
+    showToast('Frame dibuat. Ubah nama atau warna langsung pada header frame.');
+  }, [commitBoardChange, pan.x, pan.y, selectedNodeId, showToast, zoom]);
+
+  const handleMoveFrame = useCallback(
+    (
+      frameId: string,
+      x: number,
+      y: number,
+      nodeMoves: { id: string; x: number; y: number }[],
+      commit = false
+    ) => {
+      const moveMap = new Map<string, { x: number; y: number }>();
+      for (const m of nodeMoves) {
+        moveMap.set(m.id, { x: m.x, y: m.y });
+      }
+
+      if (!commit) {
+        if (!frameDragOriginBoardRef.current) {
+          frameDragOriginBoardRef.current = boardRef.current;
+        }
+        setBoard((prev) => {
+          const next: BoardDocument = {
+            ...prev,
+            frames: (prev.frames ?? []).map((f) =>
+              f.id === frameId ? { ...f, x, y } : f
+            ),
+            nodes:
+              moveMap.size > 0
+                ? prev.nodes.map((n) => {
+                    const m = moveMap.get(n.id);
+                    return m ? { ...n, x: m.x, y: m.y } : n;
+                  })
+                : prev.nodes,
+            updatedAt: Date.now(),
+          };
+          scheduleBoardSync(next);
+          return next;
+        });
+        return;
+      }
+
+      const originSnapshot = frameDragOriginBoardRef.current;
+      frameDragOriginBoardRef.current = null;
+      setBoard((prev) => {
+        const next: BoardDocument = {
+          ...prev,
+          frames: (prev.frames ?? []).map((f) =>
+            f.id === frameId ? { ...f, x, y } : f
+          ),
+          nodes:
+            moveMap.size > 0
+              ? prev.nodes.map((n) => {
+                  const m = moveMap.get(n.id);
+                  return m ? { ...n, x: m.x, y: m.y } : n;
+                })
+              : prev.nodes,
+          updatedAt: Date.now(),
+        };
+        if (originSnapshot) {
+          setPast((p) => [...p.slice(-39), originSnapshot]);
+          setFuture([]);
+        }
+        scheduleBoardSync(next);
+        return next;
+      });
+    },
+    [scheduleBoardSync]
+  );
+
+  const handleResizeFrame = useCallback(
+    (frameId: string, width: number, height: number, commit = false) => {
+      if (!commit) {
+        if (!frameDragOriginBoardRef.current) {
+          frameDragOriginBoardRef.current = boardRef.current;
+        }
+        setBoard((prev) => {
+          const next: BoardDocument = {
+            ...prev,
+            frames: (prev.frames ?? []).map((f) =>
+              f.id === frameId ? { ...f, width, height } : f
+            ),
+            updatedAt: Date.now(),
+          };
+          scheduleBoardSync(next);
+          return next;
+        });
+        return;
+      }
+
+      const originSnapshot = frameDragOriginBoardRef.current;
+      frameDragOriginBoardRef.current = null;
+      setBoard((prev) => {
+        const next: BoardDocument = {
+          ...prev,
+          frames: (prev.frames ?? []).map((f) =>
+            f.id === frameId ? { ...f, width, height } : f
+          ),
+          updatedAt: Date.now(),
+        };
+        if (originSnapshot) {
+          setPast((p) => [...p.slice(-39), originSnapshot]);
+          setFuture([]);
+        }
+        scheduleBoardSync(next);
+        return next;
+      });
+    },
+    [scheduleBoardSync]
+  );
+
+  const handleUpdateFrame = useCallback(
+    (frameId: string, patch: Partial<CanvasFrame>, recordHistory = true) => {
+      let shouldRecordHistory = recordHistory;
+      if (!recordHistory) {
+        if (frameEditHistoryTimerRef.current !== null) {
+          shouldRecordHistory = false;
+          window.clearTimeout(frameEditHistoryTimerRef.current);
+        } else {
+          shouldRecordHistory = true;
+        }
+        frameEditHistoryTimerRef.current = window.setTimeout(() => {
+          frameEditHistoryTimerRef.current = null;
+        }, 700);
+      } else if (frameEditHistoryTimerRef.current !== null) {
+        window.clearTimeout(frameEditHistoryTimerRef.current);
+        frameEditHistoryTimerRef.current = null;
+      }
+
+      commitBoardChange(
+        (prev) => ({
+          ...prev,
+          frames: (prev.frames ?? []).map((f) =>
+            f.id === frameId ? { ...f, ...patch } : f
+          ),
+        }),
+        shouldRecordHistory
+      );
+    },
+    [commitBoardChange]
+  );
+
+  const handleFitFrameToNodes = useCallback(
+    (frameId: string) => {
+      const targetFrame = (boardRef.current.frames ?? []).find((f) => f.id === frameId);
+      if (!targetFrame) return;
+      const grouped = getGroupedNodesInFrame(targetFrame, boardRef.current.nodes);
+      const fitted = computeFitBoundsForNodes(grouped);
+      if (!fitted) {
+        showToast('Belum ada node di dalam frame ini.');
+        return;
+      }
+      commitBoardChange((prev) => ({
+        ...prev,
+        frames: (prev.frames ?? []).map((f) =>
+          f.id === frameId ? { ...f, ...fitted } : f
+        ),
+      }));
+      showToast(`Ukuran frame disesuaikan dengan ${grouped.length} node.`);
+    },
+    [commitBoardChange, showToast]
+  );
+
+  const handleDeleteFrame = useCallback(
+    (frameId: string) => {
+      commitBoardChange((prev) => ({
+        ...prev,
+        frames: (prev.frames ?? []).filter((f) => f.id !== frameId),
+      }));
+      if (selectedFrameId === frameId) setSelectedFrameId(null);
+      showToast('Frame dihapus (node di dalamnya tetap tersimpan).');
+    },
+    [commitBoardChange, selectedFrameId, showToast]
+  );
+
   // Stamp Day & Time handler
   const handleInsertDateTimeStamp = useCallback(
     (formattedStamp: string) => {
@@ -1261,10 +1499,11 @@ export default function App() {
 
   const handleFitView = useCallback(() => {
     const nodes = boardRef.current.nodes;
+    const frames = boardRef.current.frames ?? [];
     const isTimeframe = boardRef.current.templateId === 'timeframe';
     const isMobile = window.innerWidth < 768;
     const canvasH = Math.max(200, window.innerHeight - 56 - (isMobile ? 68 : 72));
-    if (nodes.length === 0 && !isTimeframe) {
+    if (nodes.length === 0 && frames.length === 0 && !isTimeframe) {
       setPan({ x: window.innerWidth / 2, y: canvasH / 2 });
       setZoom(1);
       return;
@@ -1278,6 +1517,12 @@ export default function App() {
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + n.width);
       maxY = Math.max(maxY, n.y + 180);
+    }
+    for (const f of frames) {
+      minX = Math.min(minX, f.x);
+      minY = Math.min(minY, f.y);
+      maxX = Math.max(maxX, f.x + f.width);
+      maxY = Math.max(maxY, f.y + f.height);
     }
     if (isTimeframe) {
       const grid = computeTimeframeGrid(nodes);
@@ -1307,6 +1552,7 @@ export default function App() {
       commitBoardChange(() => next);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
+      setSelectedFrameId(null);
       setTimeout(() => handleFitView(), 60);
       showToast(`Template "${next.title}" diterapkan.`);
     },
@@ -1319,6 +1565,7 @@ export default function App() {
     commitBoardChange(() => next);
     setSelectedNodeId(null);
     setSelectedEdgeId(null);
+    setSelectedFrameId(null);
     setConnectSourceId(null);
     setTool('select');
     setPan({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
@@ -1402,6 +1649,7 @@ export default function App() {
     setMediaModalNodeId(null);
     setConnectSourceId(null);
     setSelectedEdgeId(null);
+    setSelectedFrameId(null);
     setTool('select');
     setPresentationAutoPlay(false);
     setIsPresenting(true);
@@ -1437,7 +1685,10 @@ export default function App() {
         setActiveTextTarget('title');
       }
       setSelectedNodeId(nodeId);
-      if (nodeId) setSelectedEdgeId(null);
+      if (nodeId) {
+        setSelectedEdgeId(null);
+        setSelectedFrameId(null);
+      }
       if (isPresenting && nodeId) {
         const target = boardRef.current.nodes.find((n) => n.id === nodeId);
         if (target) focusNodeInViewport(target);
@@ -1450,7 +1701,22 @@ export default function App() {
     (edgeId: string | null) => {
       if (isPresenting) return;
       setSelectedEdgeId(edgeId);
-      if (edgeId) setSelectedNodeId(null);
+      if (edgeId) {
+        setSelectedNodeId(null);
+        setSelectedFrameId(null);
+      }
+    },
+    [isPresenting]
+  );
+
+  const handleSelectFrame = useCallback(
+    (frameId: string | null) => {
+      if (isPresenting) return;
+      setSelectedFrameId(frameId);
+      if (frameId) {
+        setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+      }
     },
     [isPresenting]
   );
@@ -1459,6 +1725,7 @@ export default function App() {
     (nodeId: string, target: NodeTextTarget) => {
       setSelectedNodeId(nodeId);
       setSelectedEdgeId(null);
+      setSelectedFrameId(null);
       setActiveTextTarget(target);
     },
     []
@@ -1610,6 +1877,10 @@ export default function App() {
         e.preventDefault();
         handleAddFloatingNode();
       }
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        handleAddFrame();
+      }
       if (e.key === 'Tab' && selectedNodeId) {
         e.preventDefault();
         handleSpawnChild(selectedNodeId);
@@ -1620,6 +1891,9 @@ export default function App() {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEdgeId) {
         e.preventDefault();
         handleDeleteEdge(selectedEdgeId);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedFrameId) {
+        e.preventDefault();
+        handleDeleteFrame(selectedFrameId);
       }
       if (e.key === '=' || e.key === '+') handleZoomIn();
       if (e.key === '-') handleZoomOut();
@@ -1630,6 +1904,7 @@ export default function App() {
       if (e.key === 'Escape') {
         setConnectSourceId(null);
         setSelectedEdgeId(null);
+        setSelectedFrameId(null);
         setTool('select');
       }
     };
@@ -1637,7 +1912,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     handleAddFloatingNode,
+    handleAddFrame,
     handleDeleteEdge,
+    handleDeleteFrame,
     handleDeleteNode,
     handleExitPresentation,
     handleOrganizeLayout,
@@ -1651,6 +1928,7 @@ export default function App() {
     handleZoomOut,
     isPresenting,
     selectedEdgeId,
+    selectedFrameId,
     selectedNodeId,
   ]);
 
@@ -1868,6 +2146,7 @@ export default function App() {
     setFuture([]);
     setSelectedNodeId(null);
     setSelectedEdgeId(null);
+    setSelectedFrameId(null);
     setConnectSourceId(null);
 
     const url = new URL(window.location.href);
@@ -1894,6 +2173,7 @@ export default function App() {
       commitBoardChange(() => boundBoard);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
+      setSelectedFrameId(null);
       setConnectSourceId(null);
       setPendingImportBackup(null);
       window.setTimeout(() => handleFitView(), 60);
@@ -1933,7 +2213,9 @@ export default function App() {
     }
 
     const currentIsEmpty =
-      boardRef.current.nodes.length === 0 && boardRef.current.edges.length === 0;
+      boardRef.current.nodes.length === 0 &&
+      boardRef.current.edges.length === 0 &&
+      (boardRef.current.frames?.length ?? 0) === 0;
     if (currentIsEmpty) {
       applyImportedBoardToCurrentRoom(
         result.board,
@@ -2252,6 +2534,12 @@ export default function App() {
             <span>{pendingImportBackup.board.nodes.length} node</span>
             <span aria-hidden="true">·</span>
             <span>{pendingImportBackup.board.edges.length} koneksi</span>
+            {(pendingImportBackup.board.frames?.length ?? 0) > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{pendingImportBackup.board.frames?.length} frame</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>{pendingImportBackup.board.templateId}</span>
           </div>
@@ -2413,6 +2701,7 @@ export default function App() {
             setMediaModalNodeId('__new__');
           }}
           onAddStickyNote={handleAddStickyNote}
+          onAddFrame={handleAddFrame}
           onUndo={handleUndo}
           onRedo={handleRedo}
         />
@@ -2429,9 +2718,11 @@ export default function App() {
         <CanvasWorkspace
           nodes={board.nodes}
           edges={board.edges}
+          frames={board.frames ?? []}
           templateId={board.templateId}
           selectedNodeId={selectedNodeId}
           selectedEdgeId={selectedEdgeId}
+          selectedFrameId={selectedFrameId}
           connectSourceId={connectSourceId}
           isPresenting={isPresenting}
           tool={tool}
@@ -2446,9 +2737,15 @@ export default function App() {
           }}
           onSelectNode={handleSelectNode}
           onSelectEdge={handleSelectEdge}
+          onSelectFrame={handleSelectFrame}
           onFocusTextTarget={handleFocusTextTarget}
           onMoveNode={handleMoveNode}
           onUpdateNode={handleUpdateNode}
+          onMoveFrame={handleMoveFrame}
+          onResizeFrame={handleResizeFrame}
+          onUpdateFrame={handleUpdateFrame}
+          onFitFrameToNodes={handleFitFrameToNodes}
+          onDeleteFrame={handleDeleteFrame}
           onSpawnChild={handleSpawnChild}
           onConnectClick={handleConnectClick}
           onDeleteEdge={handleDeleteEdge}
@@ -2465,7 +2762,9 @@ export default function App() {
         <CanvasMinimap
           nodes={board.nodes}
           edges={board.edges}
+          frames={board.frames ?? []}
           selectedNodeId={selectedNodeId}
+          selectedFrameId={selectedFrameId}
           pan={pan}
           zoom={zoom}
           darkMode={darkMode}
@@ -2543,7 +2842,11 @@ export default function App() {
       {showTemplates && (
         <TemplateModal
           currentTemplateId={board.templateId}
-          isFromScratch={board.nodes.length === 0 && board.edges.length === 0}
+          isFromScratch={
+            board.nodes.length === 0 &&
+            board.edges.length === 0 &&
+            (board.frames?.length ?? 0) === 0
+          }
           onApplyTemplate={handleApplyTemplate}
           onRealignToTemplate={(tplId) => handleOrganizeLayout(tplId)}
           onCreateFromScratch={handleCreateFromScratch}

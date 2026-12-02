@@ -17,7 +17,7 @@ import PptxGenJS from 'pptxgenjs';
 import { BoardDocument, CanvasEdge, CanvasNode } from '../types/canvas';
 import { isValidMediaUrl } from './boardSanitize';
 import { formatCellValue } from './tableFormat';
-import { isDarkHexColor, resolveBodyStyle } from './templates';
+import { hexToRgba, isDarkHexColor, resolveBodyStyle } from './templates';
 import {
   computeTimeframeGrid,
   groupTimeframeNodesChronologically,
@@ -185,6 +185,13 @@ export async function renderBoardToCanvas(
     maxY = Math.max(maxY, box.node.y + box.h);
   }
 
+  for (const frame of doc.frames ?? []) {
+    minX = Math.min(minX, frame.x);
+    minY = Math.min(minY, frame.y);
+    maxX = Math.max(maxX, frame.x + frame.width);
+    maxY = Math.max(maxY, frame.y + frame.height);
+  }
+
   const timeframeGrid: TimeframeGrid | null =
     doc.templateId === 'timeframe' ? computeTimeframeGrid(doc.nodes) : null;
 
@@ -256,6 +263,37 @@ export async function renderBoardToCanvas(
 
   // Translate to world coordinates
   ctx.translate(-minX + margin, -minY + margin + headerH);
+
+  // Draw Grouping Frames behind Timeframe/Edges/Nodes
+  for (const frame of doc.frames ?? []) {
+    ctx.save();
+    const activeColor = frame.color || '#2563EB';
+    drawRoundedRect(ctx, frame.x, frame.y, frame.width, frame.height, 14);
+    ctx.fillStyle = hexToRgba(activeColor, darkMode ? 0.1 : 0.06);
+    ctx.fill();
+    ctx.strokeStyle = hexToRgba(activeColor, darkMode ? 0.65 : 0.52);
+    ctx.lineWidth = 1.75;
+    ctx.stroke();
+
+    // Header band inside frame top
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = hexToRgba(activeColor, darkMode ? 0.22 : 0.13);
+    ctx.fillRect(frame.x, frame.y, frame.width, 36);
+    ctx.strokeStyle = hexToRgba(activeColor, 0.28);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(frame.x, frame.y + 36);
+    ctx.lineTo(frame.x + frame.width, frame.y + 36);
+    ctx.stroke();
+
+    ctx.fillStyle = darkMode ? '#F1F5F9' : '#0F172A';
+    ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText((frame.title || 'Grup Frame').slice(0, 64), frame.x + 14, frame.y + 23);
+    ctx.restore();
+    ctx.restore();
+  }
 
   // Draw Timeframe Imaginary Grid behind edges & nodes
   if (timeframeGrid) {

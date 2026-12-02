@@ -1,21 +1,26 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   CanvasEdge,
+  CanvasFrame,
   CanvasNode,
   CollaboratorPresence,
   InteractionTool,
   NodeTextTarget,
   TemplateId,
 } from '../types/canvas';
+import { CanvasFrameBox } from './CanvasFrameBox';
 import { CanvasNodeCard } from './CanvasNodeCard';
+import { findEnclosingFrame, getGroupedNodesInFrame } from '../utils/frameGrouping';
 import { computeTimeframeGrid } from '../utils/timeframe';
 
 interface CanvasWorkspaceProps {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  frames: CanvasFrame[];
   templateId: TemplateId;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
+  selectedFrameId: string | null;
   connectSourceId: string | null;
   isPresenting?: boolean;
   tool: InteractionTool;
@@ -27,9 +32,21 @@ interface CanvasWorkspaceProps {
   onChangePanZoom: (pan: { x: number; y: number }, zoom: number) => void;
   onSelectNode: (nodeId: string | null) => void;
   onSelectEdge: (edgeId: string | null) => void;
+  onSelectFrame: (frameId: string | null) => void;
   onFocusTextTarget?: (nodeId: string, target: NodeTextTarget) => void;
   onMoveNode: (nodeId: string, x: number, y: number, commit?: boolean) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => void;
+  onMoveFrame: (
+    frameId: string,
+    x: number,
+    y: number,
+    nodeMoves: { id: string; x: number; y: number }[],
+    commit?: boolean
+  ) => void;
+  onResizeFrame: (frameId: string, width: number, height: number, commit?: boolean) => void;
+  onUpdateFrame: (frameId: string, patch: Partial<CanvasFrame>, recordHistory?: boolean) => void;
+  onFitFrameToNodes: (frameId: string) => void;
+  onDeleteFrame: (frameId: string) => void;
   onSpawnChild: (parentId: string) => void;
   onConnectClick: (nodeId: string) => void;
   onDeleteEdge: (edgeId: string) => void;
@@ -40,9 +57,11 @@ interface CanvasWorkspaceProps {
 export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   nodes,
   edges,
+  frames,
   templateId,
   selectedNodeId,
   selectedEdgeId,
+  selectedFrameId,
   connectSourceId,
   isPresenting = false,
   tool,
@@ -54,9 +73,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onChangePanZoom,
   onSelectNode,
   onSelectEdge,
+  onSelectFrame,
   onFocusTextTarget,
   onMoveNode,
   onUpdateNode,
+  onMoveFrame,
+  onResizeFrame,
+  onUpdateFrame,
+  onFitFrameToNodes,
+  onDeleteFrame,
   onSpawnChild,
   onConnectClick,
   onDeleteEdge,
@@ -67,6 +92,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [spacePressed, setSpacePressed] = useState(false);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [hoveredDeleteEdgeId, setHoveredDeleteEdgeId] = useState<string | null>(null);
+  const [dropTargetFrameId, setDropTargetFrameId] = useState<string | null>(null);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
 
   const dragRef = useRef<
@@ -84,6 +110,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         startY: number;
         origNodeX: number;
         origNodeY: number;
+      }
+    | {
+        mode: 'frame';
+        frameId: string;
+        startX: number;
+        startY: number;
+        origFrameX: number;
+        origFrameY: number;
+        groupedNodes: { id: string; origX: number; origY: number }[];
+      }
+    | {
+        mode: 'frame-resize';
+        frameId: string;
+        startX: number;
+        startY: number;
+        origW: number;
+        origH: number;
       }
     | null
   >(null);
@@ -242,6 +285,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (!isPresenting) {
         onSelectNode(null);
         onSelectEdge(null);
+        onSelectFrame(null);
       }
       // Allow dragging empty canvas to pan smoothly
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -273,6 +317,50 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       };
     },
     [isPresenting, nodes]
+  );
+
+  const handleStartFrameDrag = useCallback(
+    (e: React.PointerEvent, frameId: string) => {
+      if (isPresenting) return;
+      const frame = frames.find((f) => f.id === frameId);
+      if (!frame) return;
+      const grouped = getGroupedNodesInFrame(frame, visibleNodes).map((n) => ({
+        id: n.id,
+        origX: n.x,
+        origY: n.y,
+      }));
+      containerRef.current?.setPointerCapture(e.pointerId);
+      setIsDraggingCanvas(true);
+      dragRef.current = {
+        mode: 'frame',
+        frameId,
+        startX: e.clientX,
+        startY: e.clientY,
+        origFrameX: frame.x,
+        origFrameY: frame.y,
+        groupedNodes: grouped,
+      };
+    },
+    [frames, isPresenting, visibleNodes]
+  );
+
+  const handleStartFrameResize = useCallback(
+    (e: React.PointerEvent, frameId: string) => {
+      if (isPresenting) return;
+      const frame = frames.find((f) => f.id === frameId);
+      if (!frame) return;
+      containerRef.current?.setPointerCapture(e.pointerId);
+      setIsDraggingCanvas(true);
+      dragRef.current = {
+        mode: 'frame-resize',
+        frameId,
+        startX: e.clientX,
+        startY: e.clientY,
+        origW: frame.width,
+        origH: frame.height,
+      };
+    },
+    [frames, isPresenting]
   );
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -314,7 +402,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     } else if (active.mode === 'node') {
       const dx = (e.clientX - active.startX) / zoom;
       const dy = (e.clientY - active.startY) / zoom;
-      onMoveNode(active.nodeId, Math.round(active.origNodeX + dx), Math.round(active.origNodeY + dy), false);
+      const nextX = Math.round(active.origNodeX + dx);
+      const nextY = Math.round(active.origNodeY + dy);
+      onMoveNode(active.nodeId, nextX, nextY, false);
+      if (frames.length > 0) {
+        const dragged = nodes.find((n) => n.id === active.nodeId);
+        if (dragged) {
+          const hit = findEnclosingFrame({ ...dragged, x: nextX, y: nextY }, frames);
+          setDropTargetFrameId(hit ? hit.id : null);
+        }
+      }
+    } else if (active.mode === 'frame') {
+      const dx = Math.round((e.clientX - active.startX) / zoom);
+      const dy = Math.round((e.clientY - active.startY) / zoom);
+      const nodeMoves = active.groupedNodes.map((g) => ({
+        id: g.id,
+        x: g.origX + dx,
+        y: g.origY + dy,
+      }));
+      onMoveFrame(active.frameId, active.origFrameX + dx, active.origFrameY + dy, nodeMoves, false);
+    } else if (active.mode === 'frame-resize') {
+      const dx = (e.clientX - active.startX) / zoom;
+      const dy = (e.clientY - active.startY) / zoom;
+      const nextW = Math.max(240, Math.round(active.origW + dx));
+      const nextH = Math.max(160, Math.round(active.origH + dy));
+      onResizeFrame(active.frameId, nextW, nextH, false);
     }
   };
 
@@ -327,12 +439,28 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
 
     setIsDraggingCanvas(false);
+    setDropTargetFrameId(null);
     const active = dragRef.current;
     if (!active) return;
     if (active.mode === 'node') {
       const dx = (e.clientX - active.startX) / zoom;
       const dy = (e.clientY - active.startY) / zoom;
       onMoveNode(active.nodeId, Math.round(active.origNodeX + dx), Math.round(active.origNodeY + dy), true);
+    } else if (active.mode === 'frame') {
+      const dx = Math.round((e.clientX - active.startX) / zoom);
+      const dy = Math.round((e.clientY - active.startY) / zoom);
+      const nodeMoves = active.groupedNodes.map((g) => ({
+        id: g.id,
+        x: g.origX + dx,
+        y: g.origY + dy,
+      }));
+      onMoveFrame(active.frameId, active.origFrameX + dx, active.origFrameY + dy, nodeMoves, true);
+    } else if (active.mode === 'frame-resize') {
+      const dx = (e.clientX - active.startX) / zoom;
+      const dy = (e.clientY - active.startY) / zoom;
+      const nextW = Math.max(240, Math.round(active.origW + dx));
+      const nextH = Math.max(160, Math.round(active.origH + dy));
+      onResizeFrame(active.frameId, nextW, nextH, true);
     }
     dragRef.current = null;
   };
@@ -355,6 +483,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return computeTimeframeGrid(visibleNodes);
   }, [templateId, visibleNodes]);
 
+  const frameNodeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of frames) {
+      counts.set(f.id, getGroupedNodesInFrame(f, visibleNodes).length);
+    }
+    return counts;
+  }, [frames, visibleNodes]);
+
   const svgBounds = useMemo(() => {
     let minX = -1200;
     let minY = -900;
@@ -365,6 +501,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       minY = Math.min(minY, n.y - 400);
       maxX = Math.max(maxX, n.x + n.width + 400);
       maxY = Math.max(maxY, n.y + 600);
+    }
+    for (const f of frames) {
+      minX = Math.min(minX, f.x - 300);
+      minY = Math.min(minY, f.y - 300);
+      maxX = Math.max(maxX, f.x + f.width + 300);
+      maxY = Math.max(maxY, f.y + f.height + 300);
     }
     if (timeframeGrid) {
       minX = Math.min(minX, timeframeGrid.originX - 200);
@@ -378,7 +520,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       width: Math.max(100, maxX - minX),
       height: Math.max(100, maxY - minY),
     };
-  }, [timeframeGrid, visibleNodes]);
+  }, [frames, timeframeGrid, visibleNodes]);
 
   const gridSize = 28 * zoom;
   const dotColor = darkMode ? 'rgba(148, 163, 184, 0.2)' : 'rgba(100, 116, 139, 0.26)';
@@ -415,9 +557,29 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           isPresenting && !isDraggingCanvas ? 'transition-transform duration-500 ease-out' : ''
         }`}
       >
+        {/* Grouping Frames Layer (renders behind edges & nodes so grouped nodes sit cleanly inside) */}
+        {frames.map((frame) => (
+          <CanvasFrameBox
+            key={frame.id}
+            frame={frame}
+            groupedNodeCount={frameNodeCounts.get(frame.id) ?? 0}
+            isSelected={selectedFrameId === frame.id}
+            isDropTarget={dropTargetFrameId === frame.id}
+            isPresenting={isPresenting}
+            tool={tool}
+            darkMode={darkMode}
+            onSelect={onSelectFrame}
+            onStartDrag={handleStartFrameDrag}
+            onStartResize={handleStartFrameResize}
+            onUpdateFrame={onUpdateFrame}
+            onFitToNodes={onFitFrameToNodes}
+            onDeleteFrame={onDeleteFrame}
+          />
+        ))}
+
         {/* SVG Edges Layer */}
         <svg
-          className="absolute pointer-events-none"
+          className="relative z-[5] pointer-events-none"
           style={{
             left: `${svgBounds.minX}px`,
             top: `${svgBounds.minY}px`,

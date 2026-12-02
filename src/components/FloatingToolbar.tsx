@@ -7,6 +7,7 @@ import {
   Table2,
   ImagePlus,
   StickyNote,
+  Frame,
   Undo2,
   Redo2,
   Wrench,
@@ -23,6 +24,7 @@ interface FloatingToolbarProps {
   onAddTableNode: () => void;
   onAddMediaNode: () => void;
   onAddStickyNote: () => void;
+  onAddFrame: () => void;
   onUndo: () => void;
   onRedo: () => void;
 }
@@ -36,6 +38,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onAddTableNode,
   onAddMediaNode,
   onAddStickyNote,
+  onAddFrame,
   onUndo,
   onRedo,
 }) => {
@@ -133,6 +136,16 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
         >
           <StickyNote className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onAddFrame}
+          title="Tambah Frame Grup Node (F)"
+          aria-label="Tambah Frame Grup Node"
+          className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+        >
+          <Frame className="w-4 h-4" />
         </button>
 
         <div className="w-6 h-px bg-slate-200 dark:bg-slate-700 my-0.5 shrink-0" />
@@ -281,6 +294,17 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
                   >
                     <StickyNote className="w-4 h-4 text-violet-600 shrink-0" />
                     <span>Catatan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAddFrame();
+                      setMobileOpen(false);
+                    }}
+                    className="col-span-2 min-h-[44px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2"
+                  >
+                    <Frame className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>Frame Grup (Kelompokkan Node)</span>
                   </button>
                 </div>
               </div>
