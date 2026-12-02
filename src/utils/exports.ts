@@ -442,16 +442,35 @@ export async function renderBoardToCanvas(
   }
 
   // Draw Fishbone horizontal spine if fishbone template
-  if (doc.templateId === 'fishbone') {
-    const headBox = Array.from(boxes.values()).find((b) => b.node.kind === 'fishbone-head');
-    if (headBox) {
-      const spineY = headBox.node.y + headBox.h / 2;
-      ctx.strokeStyle = darkMode ? '#64748B' : '#334155';
-      ctx.lineWidth = 3;
+  let fishboneHeadBox: { node: CanvasNode; w: number; h: number } | null = null;
+  let fishboneSpineY = 0;
+  if (doc.templateId === 'fishbone' && doc.nodes.length > 0) {
+    const allBoxes = Array.from(boxes.values());
+    const roots = allBoxes.filter((b) => !b.node.parentId);
+    fishboneHeadBox =
+      allBoxes.find((b) => b.node.kind === 'fishbone-head') ??
+      roots[0] ??
+      [...allBoxes].sort((a, b) => b.node.x - a.node.x)[0] ??
+      null;
+    if (fishboneHeadBox) {
+      fishboneSpineY = Math.round(fishboneHeadBox.node.y + fishboneHeadBox.h / 2);
+      const spineStroke = darkMode ? '#94A3B8' : '#334155';
+      ctx.strokeStyle = spineStroke;
+      ctx.fillStyle = spineStroke;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(minX + 10, spineY);
-      ctx.lineTo(headBox.node.x, spineY);
+      ctx.moveTo(minX + 12, fishboneSpineY);
+      ctx.lineTo(fishboneHeadBox.node.x - 3, fishboneSpineY);
       ctx.stroke();
+
+      // Arrowhead into head node
+      ctx.beginPath();
+      ctx.moveTo(fishboneHeadBox.node.x - 14, fishboneSpineY - 7);
+      ctx.lineTo(fishboneHeadBox.node.x - 1, fishboneSpineY);
+      ctx.lineTo(fishboneHeadBox.node.x - 14, fishboneSpineY + 7);
+      ctx.closePath();
+      ctx.fill();
     }
   }
 
@@ -490,6 +509,39 @@ export async function renderBoardToCanvas(
     ctx.restore();
   }
 
+  const fishboneRibMap = new Map<
+    string,
+    { catCenterX: number; startY: number; joinX: number; spineY: number }
+  >();
+  if (fishboneHeadBox) {
+    for (const edge of doc.edges) {
+      if (edge.style !== 'fishbone') continue;
+      const src = boxes.get(edge.sourceId);
+      const tgt = boxes.get(edge.targetId);
+      if (!src || !tgt) continue;
+      const tgtIsHead =
+        tgt.node.id === fishboneHeadBox.node.id || tgt.node.kind === 'fishbone-head';
+      const srcIsHead =
+        src.node.id === fishboneHeadBox.node.id || src.node.kind === 'fishbone-head';
+      if (!tgtIsHead && !srcIsHead) continue;
+      const catBox = tgtIsHead ? src : tgt;
+      const catCenterX = catBox.node.x + catBox.w / 2;
+      const catCenterY = catBox.node.y + catBox.h / 2;
+      const isAboveSpine = catCenterY <= fishboneSpineY;
+      const startY = isAboveSpine ? catBox.node.y + catBox.h - 1 : catBox.node.y + 1;
+      const joinX = Math.max(
+        minX + 60,
+        Math.min(fishboneHeadBox.node.x - 36, catCenterX + 115)
+      );
+      fishboneRibMap.set(catBox.node.id, {
+        catCenterX,
+        startY,
+        joinX,
+        spineY: fishboneSpineY,
+      });
+    }
+  }
+
   // Draw edges
   for (const edge of doc.edges) {
     const src = boxes.get(edge.sourceId);
@@ -501,25 +553,84 @@ export async function renderBoardToCanvas(
     const tx = tgt.node.x + tgt.w / 2;
     const ty = tgt.node.y + tgt.h / 2;
 
-    ctx.strokeStyle = edge.color || '#64748B';
-    ctx.lineWidth = 2;
+    const edgeStroke = edge.color || '#64748B';
+    ctx.strokeStyle = edgeStroke;
+    ctx.fillStyle = edgeStroke;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
     ctx.beginPath();
+
+    let junctionPoint: { x: number; y: number } | null = null;
 
     if (edge.style === 'orthogonal') {
       const midY = (sy + ty) / 2;
-      ctx.moveTo(sx, src.node.y + src.h);
+      ctx.moveTo(sx, src.node.y + src.h - 1);
       ctx.lineTo(sx, midY);
       ctx.lineTo(tx, midY);
-      ctx.lineTo(tx, tgt.node.y);
+      ctx.lineTo(tx, tgt.node.y + 1);
     } else if (edge.style === 'fishbone') {
-      if (tgt.node.kind === 'fishbone-head') {
-        const spineY = tgt.node.y + tgt.h / 2;
-        const joinX = Math.min(tgt.node.x - 30, sx + 90);
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(joinX, spineY);
+      const tgtIsHead =
+        fishboneHeadBox &&
+        (tgt.node.id === fishboneHeadBox.node.id || tgt.node.kind === 'fishbone-head');
+      const srcIsHead =
+        fishboneHeadBox &&
+        (src.node.id === fishboneHeadBox.node.id || src.node.kind === 'fishbone-head');
+
+      if (fishboneHeadBox && (tgtIsHead || srcIsHead)) {
+        const catBox = tgtIsHead ? src : tgt;
+        const rib = fishboneRibMap.get(catBox.node.id);
+        if (rib) {
+          ctx.moveTo(rib.catCenterX, rib.startY);
+          ctx.lineTo(rib.joinX, rib.spineY);
+          junctionPoint = { x: rib.joinX, y: rib.spineY };
+        }
       } else {
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(tx, ty);
+        const srcRib = fishboneRibMap.get(src.node.id);
+        const tgtRib = fishboneRibMap.get(tgt.node.id);
+        const activeRib = srcRib ?? tgtRib;
+        let drewOnRib = false;
+
+        if (activeRib) {
+          const childBox = srcRib ? tgt : src;
+          const childCenterY = srcRib ? ty : sy;
+          const minRibY = Math.min(activeRib.startY, activeRib.spineY);
+          const maxRibY = Math.max(activeRib.startY, activeRib.spineY);
+          const denom = activeRib.spineY - activeRib.startY;
+          if (Math.abs(denom) > 4 && childCenterY >= minRibY + 6 && childCenterY <= maxRibY - 6) {
+            const t = (childCenterY - activeRib.startY) / denom;
+            const onRibX = activeRib.catCenterX + t * (activeRib.joinX - activeRib.catCenterX);
+            if (childBox.node.x + childBox.w <= onRibX + 8) {
+              const anchorX = Math.min(childBox.node.x + childBox.w - 1, onRibX);
+              ctx.moveTo(anchorX, childCenterY);
+              ctx.lineTo(onRibX, childCenterY);
+              drewOnRib = true;
+            } else if (childBox.node.x >= onRibX - 8) {
+              const anchorX = Math.max(childBox.node.x + 1, onRibX);
+              ctx.moveTo(anchorX, childCenterY);
+              ctx.lineTo(onRibX, childCenterY);
+              drewOnRib = true;
+            }
+          }
+        }
+
+        if (!drewOnRib) {
+          if (tgt.node.x + tgt.w <= src.node.x) {
+            const childRightX = tgt.node.x + tgt.w - 1;
+            const ribX = Math.min(sx, childRightX + 54);
+            ctx.moveTo(childRightX, ty);
+            ctx.lineTo(ribX, ty);
+            ctx.lineTo(sx, sy);
+          } else if (src.node.x + src.w <= tgt.node.x) {
+            const srcRightX = src.node.x + src.w - 1;
+            const ribX = Math.min(tx, srcRightX + 54);
+            ctx.moveTo(srcRightX, sy);
+            ctx.lineTo(ribX, sy);
+            ctx.lineTo(tx, ty);
+          } else {
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(tx, ty);
+          }
+        }
       }
     } else if (edge.style === 'straight') {
       ctx.moveTo(sx, sy);
@@ -531,6 +642,12 @@ export async function renderBoardToCanvas(
       ctx.bezierCurveTo(sx + dx, sy, tx - dx, ty, tx, ty);
     }
     ctx.stroke();
+
+    if (junctionPoint) {
+      ctx.beginPath();
+      ctx.arc(junctionPoint.x, junctionPoint.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   // Draw nodes

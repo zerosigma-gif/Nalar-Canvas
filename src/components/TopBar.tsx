@@ -109,13 +109,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   ];
 
   return (
-    <header className="fixed top-0 inset-x-0 h-14 z-40 px-3 sm:px-5 flex items-center justify-between gap-3 md:gap-6">
+    <header className="fixed top-0 inset-x-0 h-14 z-40 px-3 sm:px-5 flex items-center justify-between gap-3 lg:gap-5">
       <div
         aria-hidden="true"
         className="absolute inset-0 -z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 pointer-events-none"
       />
       {/* Zone 1: Brand Wordmark + Project Title */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-initial">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-initial overflow-hidden">
         <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
           NalarCanvas
         </span>
@@ -125,12 +125,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           value={title}
           onChange={(e) => onChangeTitle(e.target.value)}
           aria-label="Judul Proyek"
-          className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 focus:bg-white dark:focus:bg-slate-950 rounded-md px-2 h-8 leading-normal focus:outline-none w-full max-w-[140px] sm:max-w-[190px] lg:max-w-[220px] min-w-0 truncate"
+          className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 focus:bg-white dark:focus:bg-slate-950 rounded-md px-2 h-8 leading-normal focus:outline-none w-full max-w-[140px] sm:max-w-[200px] xl:max-w-[220px] min-w-0 truncate"
         />
       </div>
 
-      {/* Zone 2: Concise Navigation Links (tablet/laptop/desktop single-line) */}
-      <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 shrink-0">
+      {/* Zone 2: Concise Navigation Links (desktop single-line) */}
+      <nav className="hidden lg:flex items-center gap-5 xl:gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 shrink-0">
         <button
           type="button"
           onClick={onOpenTemplates}
@@ -178,10 +178,28 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
       </nav>
 
-      {/* Zone 3: Mobile Menu + Theme + Primary Export CTA */}
+      {/* Zone 3: Mobile/Tablet Menu + Theme + Primary Export CTA */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
-        {/* Mobile navigation menu trigger */}
-        <div className="md:hidden relative">
+        {wsConnected && remainingSessionText && (
+          <button
+            type="button"
+            onClick={onOpenCollaboration}
+            title="Sisa waktu aktif room kolaborasi"
+            className={`hidden sm:inline-flex lg:hidden items-center gap-1.5 text-xs font-mono tabular-nums px-1.5 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 ${
+              sessionUrgency === 'critical'
+                ? 'text-red-600 dark:text-red-400 font-semibold'
+                : sessionUrgency === 'warning'
+                ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <span>{peerCount} aktif</span>
+            <span>·</span>
+            <span>{remainingSessionText}</span>
+          </button>
+        )}
+        {/* Mobile/Tablet navigation menu trigger */}
+        <div className="lg:hidden relative">
           <button
             type="button"
             onClick={() => {
@@ -302,7 +320,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           onClick={onStartPresentation}
           title="Mode Presentasi (P) — Sembunyikan semua toolbar & fokus node berurutan"
-          className={`hidden md:inline-flex h-9 px-3 rounded-lg border text-xs font-semibold transition-colors items-center gap-1.5 whitespace-nowrap shrink-0 ${
+          className={`hidden lg:inline-flex h-9 px-3 rounded-lg border text-xs font-semibold transition-colors items-center gap-1.5 whitespace-nowrap shrink-0 ${
             canPresent
               ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700'
               : 'border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'

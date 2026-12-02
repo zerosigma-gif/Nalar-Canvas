@@ -214,6 +214,7 @@ export default function App() {
   autoOrganizeRef.current = autoOrganize;
   const edgeColorHistoryTimerRef = useRef<number | null>(null);
   const frameEditHistoryTimerRef = useRef<number | null>(null);
+  const autoResizeOrganizeTimerRef = useRef<number | null>(null);
   const frameDragOriginBoardRef = useRef<BoardDocument | null>(null);
 
   // Modals
@@ -920,34 +921,69 @@ export default function App() {
 
       const existingSiblings = boardRef.current.nodes.filter((n) => n.parentId === parentId);
       const offsetIndex = existingSiblings.length;
+      const activeTemplate = boardRef.current.templateId;
 
       let childX = parent.x + parent.width + 96;
       let childY = parent.y + (offsetIndex - 0.5) * 120;
+      let childKind: CanvasNode['kind'] = 'topic';
+      let childTitle = 'Sub-Ide';
+      let childMeta: CanvasNode['meta'] = undefined;
+      let edgeFromParent = true;
 
-      if (boardRef.current.templateId === 'tree') {
+      if (activeTemplate === 'tree') {
         childX = parent.x + (offsetIndex - 0.5) * 260;
         childY = parent.y + 185;
-      } else if (parent.x < -80 && boardRef.current.templateId === 'mind-mapping') {
+      } else if (activeTemplate === 'fishbone') {
+        const isHead =
+          parent.kind === 'fishbone-head' || (!parent.parentId && parent.kind !== 'fishbone-cat');
+        if (isHead) {
+          const isTop = offsetIndex % 2 === 0;
+          const pairIndex = Math.floor(offsetIndex / 2);
+          childKind = 'fishbone-cat';
+          childTitle = `Kategori ${offsetIndex + 1}`;
+          childMeta = { ribDirection: isTop ? 'top' : 'bottom' };
+          childX = parent.x - 420 - pairIndex * 360;
+          childY = isTop ? parent.y - 250 : parent.y + 290;
+          edgeFromParent = false;
+        } else {
+          const ribDir =
+            parent.meta?.ribDirection ??
+            (parent.y < 0 ? 'top' : 'bottom');
+          childTitle = 'Akar Penyebab';
+          childMeta = { ribDirection: ribDir };
+          childX = parent.x - 260;
+          if (parent.kind === 'fishbone-cat') {
+            childY =
+              ribDir === 'top'
+                ? parent.y + 100 + offsetIndex * 92
+                : parent.y - 100 - offsetIndex * 92;
+          } else {
+            childY = parent.y + offsetIndex * 92;
+          }
+        }
+      } else if (parent.x < -80 && activeTemplate === 'mind-mapping') {
         // Branch left if parent is on left hemisphere
         childX = parent.x - 290;
       }
 
-      const isTimeframe = boardRef.current.templateId === 'timeframe';
+      const isTimeframe = activeTemplate === 'timeframe';
       const child = createBlankNode({
+        kind: childKind,
         parentId: parent.id,
         x: Math.round(childX),
         y: Math.round(childY),
-        title: 'Sub-Ide',
+        title: childTitle,
         accentColor: parent.accentColor,
         timestampStamp: isTimeframe ? parent.timestampStamp ?? null : null,
+        meta: childMeta,
       });
 
       const edge: CanvasEdge = {
         id: `edge-${parent.id}-${child.id}`,
-        sourceId: parent.id,
-        targetId: child.id,
+        sourceId: edgeFromParent ? parent.id : child.id,
+        targetId: edgeFromParent ? child.id : parent.id,
         color: parent.accentColor,
-        style: getDefaultEdgeStyle(boardRef.current.templateId),
+        style: getDefaultEdgeStyle(activeTemplate),
       };
 
       commitBoardChange(
@@ -1046,7 +1082,14 @@ export default function App() {
         (patch.timestampStamp !== undefined ||
           patch.width !== undefined ||
           patch.collapsed !== undefined);
-      const shouldReorganize = patch.collapsed !== undefined;
+      const shouldReorganize =
+        patch.collapsed !== undefined ||
+        patch.width !== undefined ||
+        patch.table !== undefined ||
+        patch.media !== undefined ||
+        patch.timestampStamp !== undefined ||
+        patch.symbols !== undefined ||
+        patch.style !== undefined;
       commitBoardChange(
         (prev) => {
           const updated = {
@@ -1060,8 +1103,27 @@ export default function App() {
         true,
         shouldReorganize
       );
+
+      if (
+        !shouldReorganize &&
+        autoOrganizeRef.current &&
+        (patch.title !== undefined || patch.body !== undefined)
+      ) {
+        if (autoResizeOrganizeTimerRef.current !== null) {
+          window.clearTimeout(autoResizeOrganizeTimerRef.current);
+        }
+        autoResizeOrganizeTimerRef.current = window.setTimeout(() => {
+          autoResizeOrganizeTimerRef.current = null;
+          if (!autoOrganizeRef.current) return;
+          setBoard((prev) => {
+            const next = organizeBoardByTemplate(prev);
+            scheduleBoardSync(next);
+            return next;
+          });
+        }, 450);
+      }
     },
-    [commitBoardChange]
+    [commitBoardChange, scheduleBoardSync]
   );
 
   const handleDuplicateNode = useCallback(
@@ -1129,6 +1191,9 @@ export default function App() {
       );
       if (!exists) {
         const srcNode = boardRef.current.nodes.find((n) => n.id === connectSourceId);
+        const dstNode = boardRef.current.nodes.find((n) => n.id === nodeId);
+        const isFishboneIntoHead =
+          boardRef.current.templateId === 'fishbone' && dstNode?.kind === 'fishbone-head';
         const newEdge: CanvasEdge = {
           id: `edge-${crypto.randomUUID().slice(0, 8)}`,
           sourceId: connectSourceId,
@@ -1139,9 +1204,14 @@ export default function App() {
         commitBoardChange(
           (prev) => ({
             ...prev,
-            nodes: prev.nodes.map((n) =>
-              n.id === nodeId && !n.parentId ? { ...n, parentId: connectSourceId } : n
-            ),
+            nodes: prev.nodes.map((n) => {
+              if (isFishboneIntoHead) {
+                return n.id === connectSourceId && !n.parentId
+                  ? { ...n, parentId: nodeId, kind: 'fishbone-cat' }
+                  : n;
+              }
+              return n.id === nodeId && !n.parentId ? { ...n, parentId: connectSourceId } : n;
+            }),
             edges: [...prev.edges, newEdge],
           }),
           true,
@@ -1159,24 +1229,28 @@ export default function App() {
 
   const handleDeleteEdge = useCallback(
     (edgeId: string) => {
-      commitBoardChange((prev) => {
-        const targetEdge = prev.edges.find((e) => e.id === edgeId);
-        if (!targetEdge) return prev;
-        const remainingEdges = prev.edges.filter((e) => e.id !== edgeId);
-        return {
-          ...prev,
-          nodes: prev.nodes.map((n) => {
-            if (n.id === targetEdge.targetId && n.parentId === targetEdge.sourceId) {
-              return { ...n, parentId: null };
-            }
-            if (n.id === targetEdge.sourceId && n.parentId === targetEdge.targetId) {
-              return { ...n, parentId: null };
-            }
-            return n;
-          }),
-          edges: remainingEdges,
-        };
-      });
+      commitBoardChange(
+        (prev) => {
+          const targetEdge = prev.edges.find((e) => e.id === edgeId);
+          if (!targetEdge) return prev;
+          const remainingEdges = prev.edges.filter((e) => e.id !== edgeId);
+          return {
+            ...prev,
+            nodes: prev.nodes.map((n) => {
+              if (n.id === targetEdge.targetId && n.parentId === targetEdge.sourceId) {
+                return { ...n, parentId: null };
+              }
+              if (n.id === targetEdge.sourceId && n.parentId === targetEdge.targetId) {
+                return { ...n, parentId: null };
+              }
+              return n;
+            }),
+            edges: remainingEdges,
+          };
+        },
+        true,
+        true
+      );
       if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
       showToast('Garis penghubung dihapus.');
     },
@@ -1604,8 +1678,12 @@ export default function App() {
       const next = !prev;
       if (next) {
         commitBoardChange((b) => organizeBoardByTemplate(b));
-        showToast('Auto-Rapikan diaktifkan: cabang otomatis tersusun rapi.');
+        showToast('Auto-Rapikan diaktifkan: ukuran & cabang otomatis tersusun rapi.');
       } else {
+        if (autoResizeOrganizeTimerRef.current !== null) {
+          window.clearTimeout(autoResizeOrganizeTimerRef.current);
+          autoResizeOrganizeTimerRef.current = null;
+        }
         showToast('Auto-Rapikan dimatikan.');
       }
       return next;

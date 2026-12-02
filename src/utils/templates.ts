@@ -341,64 +341,64 @@ export function buildTemplateBoard(templateId: TemplateId, existingId?: string):
 
   if (templateId === 'fishbone') {
     const nodes: CanvasNode[] = [
-      makeNode('fb-head', 540, -55, 'Masalah Utama: Adopsi Fitur Baru Rendah', 'Target: tingkatkan aktivasi mingguan dari 24% menjadi 55%.', {
+      makeNode('fb-head', 600, -90, 'Masalah Utama: Adopsi Fitur Baru Rendah', 'Target: tingkatkan aktivasi mingguan dari 24% menjadi 55%.', {
         kind: 'fishbone-head',
-        width: 280,
+        width: 290,
         surfaceColor: '#FFF1F2',
         accentColor: '#DC2626',
         symbols: ['⚑'],
         timestampStamp: nowStamp,
         style: { ...DEFAULT_TEXT_STYLE, fontSize: 16, bold: true, color: '#881337' },
       }),
-      makeNode('fb-c1', -320, -290, 'Manusia (Tim & Pengguna)', 'Kurangnya panduan awal untuk kolaborator baru', {
+      makeNode('fb-c1', -440, -340, 'Manusia (Tim & Pengguna)', 'Kurangnya panduan awal untuk kolaborator baru', {
         kind: 'fishbone-cat',
         parentId: 'fb-head',
-        width: 230,
+        width: 248,
         surfaceColor: '#EFF6FF',
         accentColor: '#2563EB',
         symbols: ['◈'],
         meta: { ribDirection: 'top' },
         style: { ...DEFAULT_TEXT_STYLE, bold: true, color: '#1E3A8A' },
       }),
-      makeNode('fb-c1a', -540, -190, 'Onboarding terlalu panjang', 'Pengguna berhenti sebelum membuat cabang kedua', {
+      makeNode('fb-c1a', -740, -185, 'Onboarding terlalu panjang', 'Pengguna berhenti sebelum membuat cabang kedua', {
         parentId: 'fb-c1',
-        width: 210,
+        width: 230,
         accentColor: '#2563EB',
       }),
-      makeNode('fb-c2', 80, -290, 'Metode & Alur Kerja', 'Template tidak langsung siap pakai saat ruang dibuka', {
+      makeNode('fb-c2', 130, -340, 'Metode & Alur Kerja', 'Template tidak langsung siap pakai saat ruang dibuka', {
         kind: 'fishbone-cat',
         parentId: 'fb-head',
-        width: 230,
+        width: 248,
         surfaceColor: '#ECFDF5',
         accentColor: '#059669',
         symbols: ['⚙'],
         meta: { ribDirection: 'top' },
         style: { ...DEFAULT_TEXT_STYLE, bold: true, color: '#065F46' },
       }),
-      makeNode('fb-c2a', -140, -190, 'Ekspor terpisah dari kanvas', 'Tim butuh ekspor cepat ke PPTX & DOCX', {
+      makeNode('fb-c2a', -140, -185, 'Ekspor terpisah dari kanvas', 'Tim butuh ekspor cepat ke PPTX & DOCX', {
         parentId: 'fb-c2',
-        width: 210,
+        width: 230,
         accentColor: '#059669',
       }),
-      makeNode('fb-c3', -320, 220, 'Teknologi & Keamanan', 'Sinkronisasi lambat atau kekhawatiran privasi data', {
+      makeNode('fb-c3', -440, 235, 'Teknologi & Keamanan', 'Sinkronisasi lambat atau kekhawatiran privasi data', {
         kind: 'fishbone-cat',
         parentId: 'fb-head',
-        width: 230,
+        width: 248,
         surfaceColor: '#FFFBEB',
         accentColor: '#D97706',
         symbols: ['⌘'],
         meta: { ribDirection: 'bottom' },
         style: { ...DEFAULT_TEXT_STYLE, bold: true, color: '#92400E' },
       }),
-      makeNode('fb-c3a', -540, 120, 'Butuh Enkripsi End-to-End', 'Klien enterprise wajibkan enkripsi sisi klien', {
+      makeNode('fb-c3a', -740, 80, 'Butuh Enkripsi End-to-End', 'Klien enterprise wajibkan enkripsi sisi klien', {
         parentId: 'fb-c3',
-        width: 210,
+        width: 230,
         accentColor: '#D97706',
       }),
-      makeNode('fb-c4', 80, 220, 'Pengukuran & Data', 'Metrik kolaborasi belum terstruktur dalam tabel', {
+      makeNode('fb-c4', 90, 215, 'Pengukuran & Data', 'Metrik kolaborasi belum terstruktur dalam tabel', {
         kind: 'fishbone-cat',
         parentId: 'fb-head',
-        width: 230,
+        width: 340,
         surfaceColor: '#EEF2FF',
         accentColor: '#7C3AED',
         symbols: ['∑'],

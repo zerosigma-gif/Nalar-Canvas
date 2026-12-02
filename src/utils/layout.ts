@@ -13,17 +13,18 @@ import {
   groupTimeframeNodesChronologically,
 } from './timeframe';
 
-export function estimateNodeHeight(node: CanvasNode): number {
+export function estimateNodeHeight(node: CanvasNode, hasChildren = false): number {
   const width = Math.max(180, node.width || 248);
   const innerW = Math.max(120, width - 32);
   const titleSize = Math.max(11, node.style.fontSize || 15);
   const charsPerTitleLine = Math.max(12, Math.floor(innerW / (titleSize * 0.56)));
   const titleLines = Math.max(1, Math.ceil((node.title || 'Ide').length / charsPerTitleLine));
 
-  let h = 28 + titleLines * Math.ceil(titleSize * 1.38);
+  // Outer border (2px) + top accent bar (4px) + vertical padding p-3.5 (28px) = 34px
+  let h = 34 + titleLines * Math.ceil(titleSize * 1.375);
 
   if (node.symbols.length > 0) {
-    h += 22;
+    h += 24;
   }
 
   if (node.body && node.body.trim().length > 0) {
@@ -35,22 +36,22 @@ export function estimateNodeHeight(node: CanvasNode): number {
     for (const p of paragraphs) {
       bodyLines += Math.max(1, Math.ceil(p.length / charsPerBodyLine));
     }
-    h += 8 + bodyLines * Math.ceil(bodySize * 1.45);
+    h += 6 + bodyLines * Math.ceil(bodySize * 1.625);
   }
 
   if (node.media?.url) {
-    h += 140;
+    h += 150;
   }
 
   if (node.table && node.table.columns.length > 0) {
-    h += 58 + node.table.rows.length * 30;
+    h += 74 + node.table.rows.length * 32;
   }
 
-  if (node.timestampStamp) {
-    h += 30;
+  if (node.timestampStamp || hasChildren) {
+    h += 32;
   }
 
-  return Math.max(88, h);
+  return Math.max(54, h);
 }
 
 export function getConnectorStyleForTemplate(templateId: TemplateId): ConnectorStyle {
@@ -657,63 +658,201 @@ function layoutFishbone(graph: HierarchyGraph): Map<string, { x: number; y: numb
   const { nodeMap, childrenMap, roots } = graph;
   if (roots.length === 0) return positions;
 
-  const headId = roots[0];
+  const headId =
+    roots.find((id) => nodeMap.get(id)?.kind === 'fishbone-head') ?? roots[0];
   const head = nodeMap.get(headId)!;
-  const headH = estimateNodeHeight(head);
-  const headX = 520;
-  const headY = -headH / 2;
+  const headKids = head.collapsed ? [] : childrenMap.get(headId) ?? [];
+  const headH = estimateNodeHeight(head, headKids.length > 0);
+  const headX = 600;
+  const headY = -Math.round(headH / 2);
   positions.set(headId, { x: Math.round(headX), y: Math.round(headY) });
 
-  const categories = head.collapsed ? [] : childrenMap.get(headId) ?? [];
-  const ribSpacingX = 360;
+  interface FishboneSubtree {
+    id: string;
+    node: CanvasNode;
+    nodeH: number;
+    width: number;
+    height: number;
+    children: FishboneSubtree[];
+  }
 
-  let topSlot = 0;
-  let bottomSlot = 0;
+  const SUB_H_GAP = 42;
+  const SUB_V_GAP = 20;
+  const CAT_SUB_V_GAP = 24;
+  const visitedInBranch = new Set<string>([headId]);
 
-  categories.forEach((catId, idx) => {
-    const cat = nodeMap.get(catId)!;
-    const catH = estimateNodeHeight(cat);
+  const buildSubtree = (id: string): FishboneSubtree | null => {
+    if (visitedInBranch.has(id)) return null;
+    const node = nodeMap.get(id);
+    if (!node) return null;
+    visitedInBranch.add(id);
+    const rawKids = node.collapsed ? [] : childrenMap.get(id) ?? [];
+    const children = rawKids
+      .map((kidId) => buildSubtree(kidId))
+      .filter((x): x is FishboneSubtree => x !== null);
+    const nodeH = estimateNodeHeight(node, rawKids.length > 0);
+    if (children.length === 0) {
+      return { id, node, nodeH, width: node.width, height: nodeH, children: [] };
+    }
+    const maxChildW = Math.max(...children.map((c) => c.width));
+    const totalKidsH =
+      children.reduce((acc, c) => acc + c.height, 0) +
+      Math.max(0, children.length - 1) * SUB_V_GAP;
+    return {
+      id,
+      node,
+      nodeH,
+      width: node.width + SUB_H_GAP + maxChildW,
+      height: Math.max(nodeH, totalKidsH),
+      children,
+    };
+  };
+
+  const placeSubtree = (tree: FishboneSubtree, rightX: number, topY: number) => {
+    const nodeX = Math.round(rightX - tree.node.width);
+    const nodeY = Math.round(topY + (tree.height - tree.nodeH) / 2);
+    positions.set(tree.id, { x: nodeX, y: nodeY });
+
+    if (tree.children.length === 0) return;
+    const kidsRightX = nodeX - SUB_H_GAP;
+    const totalKidsH =
+      tree.children.reduce((acc, c) => acc + c.height, 0) +
+      Math.max(0, tree.children.length - 1) * SUB_V_GAP;
+    let cursorY = topY + (tree.height - totalKidsH) / 2;
+    for (const kid of tree.children) {
+      placeSubtree(kid, kidsRightX, cursorY);
+      cursorY += kid.height + SUB_V_GAP;
+    }
+  };
+
+  interface CategoryBranch {
+    cat: CanvasNode;
+    catH: number;
+    subTrees: FishboneSubtree[];
+    totalSubH: number;
+    maxSubTreeW: number;
+  }
+
+  const getBranchMetrics = (catId: string): CategoryBranch | null => {
+    if (visitedInBranch.has(catId)) return null;
+    const cat = nodeMap.get(catId);
+    if (!cat) return null;
+    visitedInBranch.add(catId);
+    const rawSubIds = cat.collapsed ? [] : childrenMap.get(catId) ?? [];
+    const catH = estimateNodeHeight(cat, rawSubIds.length > 0);
+    const subTrees = rawSubIds
+      .map((sid) => buildSubtree(sid))
+      .filter((x): x is FishboneSubtree => x !== null);
+    const totalSubH =
+      subTrees.length === 0
+        ? 0
+        : subTrees.reduce((acc, s) => acc + s.height, 0) +
+          Math.max(0, subTrees.length - 1) * CAT_SUB_V_GAP;
+    const maxSubTreeW =
+      subTrees.length === 0 ? 0 : Math.max(...subTrees.map((s) => s.width));
+    return { cat, catH, subTrees, totalSubH, maxSubTreeW };
+  };
+
+  const topCategories: CategoryBranch[] = [];
+  const bottomCategories: CategoryBranch[] = [];
+
+  headKids.forEach((catId, idx) => {
+    const metrics = getBranchMetrics(catId);
+    if (!metrics) return;
     const isTop =
-      cat.meta?.ribDirection === 'top'
+      metrics.cat.meta?.ribDirection === 'top'
         ? true
-        : cat.meta?.ribDirection === 'bottom'
+        : metrics.cat.meta?.ribDirection === 'bottom'
         ? false
         : idx % 2 === 0;
-
-    const slot = isTop ? topSlot++ : bottomSlot++;
-    const baseCatX = headX - 420 - slot * ribSpacingX;
-    const catY = isTop ? -300 - catH : 220;
-
-    positions.set(catId, { x: Math.round(baseCatX), y: Math.round(catY) });
-
-    const subCauses = cat.collapsed ? [] : childrenMap.get(catId) ?? [];
-    let subOffsetY = isTop ? catY + catH + 34 : catY - 34;
-
-    subCauses.forEach((subId, sIdx) => {
-      const sub = nodeMap.get(subId)!;
-      const subH = estimateNodeHeight(sub);
-      const subX = baseCatX - 180 - sIdx * 36;
-      const sy = isTop ? subOffsetY : subOffsetY - subH;
-      positions.set(subId, { x: Math.round(subX), y: Math.round(sy) });
-      subOffsetY = isTop ? sy + subH + 26 : sy - 26;
-
-      const grandKids = sub.collapsed ? [] : childrenMap.get(subId) ?? [];
-      grandKids.forEach((gkId, gIdx) => {
-        const gk = nodeMap.get(gkId)!;
-        positions.set(gkId, {
-          x: Math.round(subX - gk.width - 42),
-          y: Math.round(sy + gIdx * (estimateNodeHeight(gk) + 20)),
-        });
-      });
-    });
+    if (isTop) {
+      topCategories.push(metrics);
+    } else {
+      bottomCategories.push(metrics);
+    }
   });
 
-  if (roots.length > 1) {
-    let extraX = -480;
-    for (let i = 1; i < roots.length; i++) {
-      const r = nodeMap.get(roots[i])!;
-      positions.set(r.id, { x: Math.round(extraX), y: 440 });
-      extraX += r.width + 40;
+  const SPINE_HALF_GAP = Math.max(105, Math.round(headH / 2) + 45);
+  const maxTopSubH = topCategories.reduce((m, c) => Math.max(m, c.totalSubH), 0);
+  const maxBottomSubH = bottomCategories.reduce((m, c) => Math.max(m, c.totalSubH), 0);
+
+  const topBandBottomY = -(
+    SPINE_HALF_GAP + (maxTopSubH > 0 ? maxTopSubH + 64 : 88)
+  );
+  const bottomBandTopY =
+    SPINE_HALF_GAP + (maxBottomSubH > 0 ? maxBottomSubH + 64 : 88);
+
+  let maxDiagramBottomY = Math.max(headY + headH, bottomBandTopY + 120);
+
+  const placeRibColumn = (list: CategoryBranch[], isTop: boolean) => {
+    let rightEdgeCursor = headX - 180;
+    const COL_GAP = 84;
+
+    for (const m of list) {
+      const catCenterOffset = m.cat.width / 2;
+      const ribHorizontalSwing = Math.min(115, Math.round(catCenterOffset + 24));
+      // Sub-causes anchor at onRibX - 44; worst-case leftmost x relative to baseCatX:
+      // onRibX >= catCenterX, so min subRightX >= baseCatX + cat.width/2 - 44.
+      // Reserve full left extent so neighboring category column never overlaps subtrees.
+      const leftProtrusion =
+        m.maxSubTreeW > 0
+          ? Math.max(0, m.maxSubTreeW - Math.max(0, catCenterOffset - 44))
+          : 0;
+      const baseCatX = rightEdgeCursor - m.cat.width;
+      const catY = isTop ? topBandBottomY - m.catH : bottomBandTopY;
+
+      positions.set(m.cat.id, { x: Math.round(baseCatX), y: Math.round(catY) });
+      maxDiagramBottomY = Math.max(maxDiagramBottomY, catY + m.catH);
+
+      const catCenterX = baseCatX + catCenterOffset;
+      const startY = isTop ? catY + m.catH : catY;
+      const joinX = Math.min(headX - 36, catCenterX + ribHorizontalSwing);
+
+      let colMinX = baseCatX;
+      if (m.subTrees.length > 0) {
+        const subBandTopStart = isTop
+          ? startY + 28
+          : startY - 28;
+        let subCursorY = subBandTopStart;
+
+        for (const subTree of m.subTrees) {
+          const stTopY = isTop ? subCursorY : subCursorY - subTree.height;
+          const stCenterY = stTopY + subTree.height / 2;
+          const denom = 0 - startY;
+          const t =
+            Math.abs(denom) > 4
+              ? Math.max(0.08, Math.min(0.92, (stCenterY - startY) / denom))
+              : 0.5;
+          const onRibX = catCenterX + t * (joinX - catCenterX);
+          const subRightX = Math.round(onRibX - 42);
+
+          placeSubtree(subTree, subRightX, stTopY);
+          colMinX = Math.min(colMinX, subRightX - subTree.width);
+          maxDiagramBottomY = Math.max(maxDiagramBottomY, stTopY + subTree.height);
+
+          subCursorY = isTop
+            ? stTopY + subTree.height + CAT_SUB_V_GAP
+            : stTopY - CAT_SUB_V_GAP;
+        }
+      }
+
+      colMinX = Math.min(colMinX, baseCatX - leftProtrusion);
+      rightEdgeCursor = colMinX - COL_GAP;
+    }
+  };
+
+  placeRibColumn([...topCategories].reverse(), true);
+  placeRibColumn([...bottomCategories].reverse(), false);
+
+  const extraRoots = roots.filter((id) => id !== headId);
+  if (extraRoots.length > 0) {
+    const extraBlocks = extraRoots.map((rId) =>
+      layoutHorizontalComponentLocal(rId, graph, false)
+    );
+    const extraPos = packComponentsIntoGrid(extraBlocks, 960, null);
+    const extraTopY = maxDiagramBottomY + 84;
+    for (const [id, p] of extraPos.entries()) {
+      positions.set(id, { x: Math.round(p.x - 420), y: Math.round(p.y + extraTopY) });
     }
   }
 
@@ -959,10 +1098,43 @@ export function organizeBoardByTemplate(
   const connectorStyle = getConnectorStyleForTemplate(activeTemplate);
   const frames = (doc.frames ?? []).map((f) => ({ ...f }));
 
+  // Ensure Fishbone semantic roles exist when switching/organizing a board into Fishbone
+  let workingNodes = doc.nodes;
+  if (activeTemplate === 'fishbone' && doc.nodes.length > 0 && !onlyFrameId) {
+    const hasHead = doc.nodes.some((n) => n.kind === 'fishbone-head');
+    if (!hasHead) {
+      const rawGraph = buildHierarchy(doc.nodes, doc.edges, 'fishbone');
+      const headId = rawGraph.roots[0];
+      const catIds = new Set(rawGraph.childrenMap.get(headId) ?? []);
+      let catIdx = 0;
+      workingNodes = doc.nodes.map((n) => {
+        if (n.id === headId) {
+          return { ...n, kind: 'fishbone-head' as const };
+        }
+        if (catIds.has(n.id)) {
+          const dir =
+            n.meta?.ribDirection ?? (catIdx++ % 2 === 0 ? 'top' : 'bottom');
+          return {
+            ...n,
+            kind: 'fishbone-cat' as const,
+            meta: { ...n.meta, ribDirection: dir },
+          };
+        }
+        return n;
+      });
+    }
+  } else if (activeTemplate !== 'fishbone' && targetTemplateId) {
+    workingNodes = doc.nodes.map((n) =>
+      n.kind === 'fishbone-head' || n.kind === 'fishbone-cat'
+        ? { ...n, kind: 'topic' as const }
+        : n
+    );
+  }
+
   // No frames on board -> clean, non-scrambling template layout with anchor preservation
   if (frames.length === 0) {
-    const positions = layoutSubsetByTemplate(doc.nodes, doc.edges, activeTemplate);
-    const nextNodes = doc.nodes.map((n) => {
+    const positions = layoutSubsetByTemplate(workingNodes, doc.edges, activeTemplate);
+    const nextNodes = workingNodes.map((n) => {
       const pos = positions.get(n.id);
       return pos ? { ...n, x: pos.x, y: pos.y } : n;
     });
@@ -986,7 +1158,7 @@ export function organizeBoardByTemplate(
   for (const f of frames) directNodesByFrame.set(f.id, []);
   const ungroupedNodes: CanvasNode[] = [];
 
-  for (const n of doc.nodes) {
+  for (const n of workingNodes) {
     const enclosing = frames.filter((f) => isNodeInsideFrame(n, f));
     if (enclosing.length === 0) {
       ungroupedNodes.push(n);
@@ -1022,7 +1194,7 @@ export function organizeBoardByTemplate(
   }
 
   const nodePositions = new Map<string, { x: number; y: number }>();
-  for (const n of doc.nodes) {
+  for (const n of workingNodes) {
     nodePositions.set(n.id, { x: n.x, y: n.y });
   }
 
@@ -1157,7 +1329,7 @@ export function organizeBoardByTemplate(
       nodePositions.set(nid, p);
     }
 
-    // Avoid colliding with any top-level Frame
+    // Avoid colliding with any top-level Frame (choose shortest clean non-overlapping shift)
     const topLevelFrames = frames.filter((f) => !parentFrameOf.has(f.id));
     const uBox = computeNodesBoundingBox(ungroupedNodes, nodePositions);
     if (uBox && topLevelFrames.length > 0) {
@@ -1171,33 +1343,38 @@ export function organizeBoardByTemplate(
       if (colliding.length > 0) {
         const unionMinX = Math.min(...topLevelFrames.map((f) => f.x));
         const unionMaxX = Math.max(...topLevelFrames.map((f) => f.x + f.width));
+        const unionMinY = Math.min(...topLevelFrames.map((f) => f.y));
         const unionMaxY = Math.max(...topLevelFrames.map((f) => f.y + f.height));
-        const unionCenterX = (unionMinX + unionMaxX) / 2;
 
-        let shiftX = 0;
-        let shiftY = 0;
-        if (ungroupedOrigCenter.x <= unionCenterX) {
-          shiftX = Math.round(unionMinX - 64 - uBox.maxX);
+        const candidates: { dx: number; dy: number }[] = [
+          { dx: Math.round(unionMaxX + 64 - uBox.minX), dy: 0 },
+          { dx: Math.round(unionMinX - 64 - uBox.maxX), dy: 0 },
+          { dx: 0, dy: Math.round(unionMaxY + 64 - uBox.minY) },
+          { dx: 0, dy: Math.round(unionMinY - 64 - uBox.maxY) },
+        ];
+
+        const valid = candidates.filter((c) => {
+          const testRect = { ...uRect, x: uRect.x + c.dx, y: uRect.y + c.dy };
+          return !topLevelFrames.some((f) => rectsOverlap(testRect, f, 40));
+        });
+
+        let best = candidates[0];
+        if (valid.length > 0) {
+          valid.sort((a, b) => Math.abs(a.dx) + Math.abs(a.dy) - (Math.abs(b.dx) + Math.abs(b.dy)));
+          best = valid[0];
         } else {
-          shiftX = Math.round(unionMaxX + 64 - uBox.minX);
-        }
-
-        // Verify shifted rect doesn't collide; fallback below all frames if needed
-        const shiftedRect = { ...uRect, x: uRect.x + shiftX, y: uRect.y + shiftY };
-        if (topLevelFrames.some((f) => rectsOverlap(shiftedRect, f, 40))) {
-          shiftX = 0;
-          shiftY = Math.round(unionMaxY + 64 - uBox.minY);
+          best = candidates[2];
         }
 
         for (const n of ungroupedNodes) {
           const p = nodePositions.get(n.id)!;
-          nodePositions.set(n.id, { x: p.x + shiftX, y: p.y + shiftY });
+          nodePositions.set(n.id, { x: p.x + best.dx, y: p.y + best.dy });
         }
       }
     }
   }
 
-  const nextNodes = doc.nodes.map((n) => {
+  const nextNodes = workingNodes.map((n) => {
     const pos = nodePositions.get(n.id);
     return pos ? { ...n, x: pos.x, y: pos.y } : n;
   });

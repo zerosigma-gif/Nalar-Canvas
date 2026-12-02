@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -34,6 +34,7 @@ interface CanvasNodeCardProps {
   onSpawnChild: (parentId: string) => void;
   onConnectClick: (nodeId: string) => void;
   onOpenMediaModal: (nodeId: string) => void;
+  onMeasureHeight?: (nodeId: string, height: number) => void;
 }
 
 export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
@@ -51,12 +52,28 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   onSpawnChild,
   onConnectClick,
   onOpenMediaModal,
+  onMeasureHeight,
 }) => {
   const [editing, setEditing] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const bodyInputRef = useRef<HTMLTextAreaElement>(null);
   const pendingEditTargetRef = useRef<NodeTextTarget>('title');
+
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el || !onMeasureHeight) return;
+    const report = () => {
+      const h = Math.round(el.offsetHeight);
+      if (h > 0) onMeasureHeight(node.id, h);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [node.id, onMeasureHeight]);
 
   useEffect(() => {
     setImgFailed(false);
@@ -117,6 +134,7 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
 
   return (
     <div
+      ref={cardRef}
       data-node-id={node.id}
       style={{
         transform: `translate3d(${node.x}px, ${node.y}px, 0)`,

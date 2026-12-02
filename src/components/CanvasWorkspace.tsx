@@ -11,6 +11,7 @@ import {
 import { CanvasFrameBox } from './CanvasFrameBox';
 import { CanvasNodeCard } from './CanvasNodeCard';
 import { findEnclosingFrame, getGroupedNodesInFrame } from '../utils/frameGrouping';
+import { estimateNodeHeight } from '../utils/layout';
 import { computeTimeframeGrid } from '../utils/timeframe';
 
 interface CanvasWorkspaceProps {
@@ -206,6 +207,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (const n of visibleNodes) m.set(n.id, n);
     return m;
   }, [visibleNodes]);
+
+  const [measuredHeights, setMeasuredHeights] = useState<Record<string, number>>({});
+  const handleMeasureNodeHeight = useCallback((nodeId: string, height: number) => {
+    setMeasuredHeights((prev) => (prev[nodeId] === height ? prev : { ...prev, [nodeId]: height }));
+  }, []);
+
+  const getNodeHeight = useCallback(
+    (node: CanvasNode) =>
+      measuredHeights[node.id] ??
+      estimateNodeHeight(node, (childCounts.get(node.id) ?? 0) > 0),
+    [childCounts, measuredHeights]
+  );
 
   const toWorldCoords = useCallback(
     (clientX: number, clientY: number) => {
@@ -467,18 +480,53 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     dragRef.current = null;
   };
 
-  // Compute Fishbone horizontal spine if active template is fishbone
+  // Compute Fishbone horizontal spine and primary category ribs if active template is fishbone
   const fishboneSpine = useMemo(() => {
-    if (templateId !== 'fishbone') return null;
-    const head = visibleNodes.find((n) => n.kind === 'fishbone-head');
+    if (templateId !== 'fishbone' || visibleNodes.length === 0) return null;
+    const head =
+      visibleNodes.find((n) => n.kind === 'fishbone-head') ??
+      visibleNodes.find((n) => !n.parentId) ??
+      [...visibleNodes].sort((a, b) => b.x - a.x)[0];
     if (!head) return null;
-    let minX = head.x - 750;
+    let minX = head.x - 780;
     for (const n of visibleNodes) {
-      minX = Math.min(minX, n.x - 60);
+      minX = Math.min(minX, n.x - 90);
     }
-    const y = head.y + 52;
-    return { x1: minX, x2: head.x, y };
-  }, [templateId, visibleNodes]);
+    const y = Math.round(head.y + getNodeHeight(head) / 2);
+    return { x1: minX, x2: head.x, y, headId: head.id };
+  }, [getNodeHeight, templateId, visibleNodes]);
+
+  const fishboneRibMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { catCenterX: number; startY: number; joinX: number; spineY: number }
+    >();
+    if (!fishboneSpine) return map;
+    const headNode = visibleNodeMap.get(fishboneSpine.headId);
+    if (!headNode) return map;
+    for (const edge of edges) {
+      if (edge.style !== 'fishbone') continue;
+      const src = visibleNodeMap.get(edge.sourceId);
+      const tgt = visibleNodeMap.get(edge.targetId);
+      if (!src || !tgt) continue;
+      const tgtIsHead = tgt.id === fishboneSpine.headId || tgt.kind === 'fishbone-head';
+      const srcIsHead = src.id === fishboneSpine.headId || src.kind === 'fishbone-head';
+      if (!tgtIsHead && !srcIsHead) continue;
+      const catNode = tgtIsHead ? src : tgt;
+      const catH = getNodeHeight(catNode);
+      const catCenterX = catNode.x + catNode.width / 2;
+      const catCenterY = catNode.y + catH / 2;
+      const spineY = fishboneSpine.y;
+      const isAboveSpine = catCenterY <= spineY;
+      const startY = isAboveSpine ? catNode.y + catH - 1 : catNode.y + 1;
+      const joinX = Math.max(
+        fishboneSpine.x1 + 48,
+        Math.min(headNode.x - 36, catCenterX + 115)
+      );
+      map.set(catNode.id, { catCenterX, startY, joinX, spineY });
+    }
+    return map;
+  }, [edges, fishboneSpine, getNodeHeight, visibleNodeMap]);
 
   const timeframeGrid = useMemo(() => {
     if (templateId !== 'timeframe') return null;
@@ -568,20 +616,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       >
         {/* Background Template Layer (Timeframe Linimasa grid & Fishbone spine strictly BEHIND Frames) */}
         {(timeframeGrid || fishboneSpine) && (
-          <svg
-            className="absolute z-[1] pointer-events-none"
+          <div
+            className="absolute top-0 left-0 pointer-events-none z-[1]"
             style={{
-              left: `${svgBounds.minX}px`,
-              top: `${svgBounds.minY}px`,
+              transform: `translate3d(${svgBounds.minX}px, ${svgBounds.minY}px, 0)`,
               width: `${svgBounds.width}px`,
               height: `${svgBounds.height}px`,
-              overflow: 'visible',
             }}
-            viewBox={`${svgBounds.minX} ${svgBounds.minY} ${svgBounds.width} ${svgBounds.height}`}
           >
-            {/* Timeframe Imaginary Grid: Month Frame Dividers, Day Columns & Hour Rows */}
-            {timeframeGrid && (
-              <g className="pointer-events-none select-none">
+            <svg
+              width={svgBounds.width}
+              height={svgBounds.height}
+              className="block overflow-visible pointer-events-none"
+              viewBox={`${svgBounds.minX} ${svgBounds.minY} ${svgBounds.width} ${svgBounds.height}`}
+            >
+              {/* Timeframe Imaginary Grid: Month Frame Dividers, Day Columns & Hour Rows */}
+              {timeframeGrid && (
+                <g className="pointer-events-none select-none">
               {/* Outer matrix frame backdrop */}
               <rect
                 x={timeframeGrid.originX}
@@ -809,19 +860,26 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             </g>
           )}
 
-            {/* Fishbone central spine */}
+            {/* Fishbone central spine + arrowhead into head */}
             {fishboneSpine && (
-              <line
-                x1={fishboneSpine.x1}
-                y1={fishboneSpine.y}
-                x2={fishboneSpine.x2}
-                y2={fishboneSpine.y}
-                stroke={darkMode ? '#64748B' : '#334155'}
-                strokeWidth={3}
-                strokeLinecap="round"
-              />
+              <g>
+                <line
+                  x1={fishboneSpine.x1}
+                  y1={fishboneSpine.y}
+                  x2={fishboneSpine.x2 - 3}
+                  y2={fishboneSpine.y}
+                  stroke={darkMode ? '#94A3B8' : '#334155'}
+                  strokeWidth={3.2}
+                  strokeLinecap="round"
+                />
+                <polygon
+                  points={`${fishboneSpine.x2 - 14},${fishboneSpine.y - 7} ${fishboneSpine.x2 - 1},${fishboneSpine.y} ${fishboneSpine.x2 - 14},${fishboneSpine.y + 7}`}
+                  fill={darkMode ? '#94A3B8' : '#334155'}
+                />
+              </g>
             )}
-          </svg>
+            </svg>
+          </div>
         )}
 
         {/* Grouping Frames Layer (above Timeframe background, behind connector edges & nodes) */}
@@ -846,48 +904,108 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         ))}
 
         {/* Foreground SVG Edges Layer */}
-        <svg
-          className="absolute z-[5] pointer-events-none"
+        <div
+          className="absolute top-0 left-0 pointer-events-none z-[5]"
           style={{
-            left: `${svgBounds.minX}px`,
-            top: `${svgBounds.minY}px`,
+            transform: `translate3d(${svgBounds.minX}px, ${svgBounds.minY}px, 0)`,
             width: `${svgBounds.width}px`,
             height: `${svgBounds.height}px`,
-            overflow: 'visible',
           }}
-          viewBox={`${svgBounds.minX} ${svgBounds.minY} ${svgBounds.width} ${svgBounds.height}`}
         >
+          <svg
+            width={svgBounds.width}
+            height={svgBounds.height}
+            className="block overflow-visible pointer-events-none"
+            viewBox={`${svgBounds.minX} ${svgBounds.minY} ${svgBounds.width} ${svgBounds.height}`}
+          >
 
           {edges.map((edge) => {
             const src = visibleNodeMap.get(edge.sourceId);
             const tgt = visibleNodeMap.get(edge.targetId);
             if (!src || !tgt) return null;
 
+            const srcH = getNodeHeight(src);
+            const tgtH = getNodeHeight(tgt);
             const sx = src.x + src.width / 2;
-            const sy = src.y + 54;
+            const sy = src.y + srcH / 2;
             const tx = tgt.x + tgt.width / 2;
-            const ty = tgt.y + 54;
+            const ty = tgt.y + tgtH / 2;
 
             let pathD = '';
             let midX = (sx + tx) / 2;
             let midY = (sy + ty) / 2;
+            let spineJunction: { x: number; y: number } | null = null;
 
             if (edge.style === 'orthogonal') {
-              const srcBottom = src.y + 92;
-              const tgtTop = tgt.y;
+              const srcBottom = src.y + srcH - 1;
+              const tgtTop = tgt.y + 1;
               const elbowY = (srcBottom + tgtTop) / 2;
               pathD = `M ${sx} ${srcBottom} V ${elbowY} H ${tx} V ${tgtTop}`;
               midX = (sx + tx) / 2;
               midY = elbowY;
             } else if (edge.style === 'fishbone') {
-              if (tgt.kind === 'fishbone-head' && fishboneSpine) {
-                const spineY = fishboneSpine.y;
-                const joinX = Math.min(tgt.x - 36, sx + 95);
-                pathD = `M ${sx} ${sy} L ${joinX} ${spineY}`;
-                midX = (sx + joinX) / 2;
-                midY = (sy + spineY) / 2;
+              const tgtIsHead =
+                fishboneSpine &&
+                (tgt.id === fishboneSpine.headId || tgt.kind === 'fishbone-head');
+              const srcIsHead =
+                fishboneSpine &&
+                (src.id === fishboneSpine.headId || src.kind === 'fishbone-head');
+
+              if (fishboneSpine && (tgtIsHead || srcIsHead)) {
+                const catNode = tgtIsHead ? src : tgt;
+                const rib = fishboneRibMap.get(catNode.id);
+                if (rib) {
+                  pathD = `M ${rib.catCenterX} ${rib.startY} L ${rib.joinX} ${rib.spineY}`;
+                  midX = (rib.catCenterX + rib.joinX) / 2;
+                  midY = (rib.startY + rib.spineY) / 2;
+                  spineJunction = { x: rib.joinX, y: rib.spineY };
+                }
               } else {
-                pathD = `M ${sx} ${sy} L ${tx} ${ty}`;
+                const srcRib = fishboneRibMap.get(src.id);
+                const tgtRib = fishboneRibMap.get(tgt.id);
+                const activeRib = srcRib ?? tgtRib;
+                if (activeRib) {
+                  const childNode = srcRib ? tgt : src;
+                  const childCenterY = srcRib ? ty : sy;
+                  const minRibY = Math.min(activeRib.startY, activeRib.spineY);
+                  const maxRibY = Math.max(activeRib.startY, activeRib.spineY);
+                  const denom = activeRib.spineY - activeRib.startY;
+                  if (Math.abs(denom) > 4 && childCenterY >= minRibY + 6 && childCenterY <= maxRibY - 6) {
+                    const t = (childCenterY - activeRib.startY) / denom;
+                    const onRibX = activeRib.catCenterX + t * (activeRib.joinX - activeRib.catCenterX);
+                    if (childNode.x + childNode.width <= onRibX + 8) {
+                      const anchorX = Math.min(childNode.x + childNode.width - 1, onRibX);
+                      pathD = `M ${anchorX} ${childCenterY} H ${onRibX}`;
+                      midX = (anchorX + onRibX) / 2;
+                      midY = childCenterY;
+                    } else if (childNode.x >= onRibX - 8) {
+                      const anchorX = Math.max(childNode.x + 1, onRibX);
+                      pathD = `M ${anchorX} ${childCenterY} H ${onRibX}`;
+                      midX = (anchorX + onRibX) / 2;
+                      midY = childCenterY;
+                    }
+                  }
+                }
+
+                if (!pathD) {
+                  if (tgt.x + tgt.width <= src.x) {
+                    const childRightX = tgt.x + tgt.width - 1;
+                    const ribX = Math.min(sx, childRightX + 54);
+                    pathD = `M ${childRightX} ${ty} H ${ribX} L ${sx} ${sy}`;
+                    midX = (childRightX + ribX) / 2;
+                    midY = ty;
+                  } else if (src.x + src.width <= tgt.x) {
+                    const srcRightX = src.x + src.width - 1;
+                    const ribX = Math.min(tx, srcRightX + 54);
+                    pathD = `M ${srcRightX} ${sy} H ${ribX} L ${tx} ${ty}`;
+                    midX = (srcRightX + ribX) / 2;
+                    midY = sy;
+                  } else {
+                    pathD = `M ${sx} ${sy} L ${tx} ${ty}`;
+                    midX = (sx + tx) / 2;
+                    midY = (sy + ty) / 2;
+                  }
+                }
               }
             } else if (edge.style === 'straight') {
               pathD = `M ${sx} ${sy} L ${tx} ${ty}`;
@@ -941,10 +1059,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   d={pathD}
                   fill="none"
                   stroke={isDeleteHovered ? '#EF4444' : edgeStrokeColor}
-                  strokeWidth={isDeleteHovered || isSelectedEdge ? 3.2 : isHovered ? 2.8 : 2}
+                  strokeWidth={isDeleteHovered || isSelectedEdge ? 3.2 : isHovered ? 2.8 : 2.2}
                   strokeLinecap="round"
+                  strokeLinejoin="round"
                   className="transition-colors pointer-events-none"
                 />
+                {spineJunction && (
+                  <circle
+                    cx={spineJunction.x}
+                    cy={spineJunction.y}
+                    r={4}
+                    fill={isDeleteHovered ? '#EF4444' : edgeStrokeColor}
+                    className="pointer-events-none"
+                  />
+                )}
                 {/* Always-accessible line trash can icon button on connecting line (hidden during presentation) */}
                 {!isPresenting && (
                   <g
@@ -997,7 +1125,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               </g>
             );
           })}
-        </svg>
+          </svg>
+        </div>
 
         {/* Nodes Layer */}
         {visibleNodes.map((node) => {
@@ -1022,6 +1151,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               onSpawnChild={onSpawnChild}
               onConnectClick={onConnectClick}
               onOpenMediaModal={onOpenMediaModal}
+              onMeasureHeight={handleMeasureNodeHeight}
             />
           );
         })}
