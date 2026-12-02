@@ -5,6 +5,7 @@ import type {
   CanvasNode,
   ColumnFormat,
   ConnectorStyle,
+  CustomNodeAttribute,
   DynamicColumn,
   DynamicRow,
   DynamicTableData,
@@ -280,6 +281,53 @@ function sanitizeMedia(raw: unknown, idx: number): MediaAttachment | null {
   };
 }
 
+function sanitizeTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const result: string[] = [];
+  const seenLower = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const cleaned = entry.trim().replace(/^#+/, '').trim().slice(0, 40);
+    if (!cleaned) continue;
+    const lower = cleaned.toLowerCase();
+    if (seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    result.push(cleaned);
+    if (result.length >= 24) break;
+  }
+  return result;
+}
+
+function sanitizeCustomAttributes(raw: unknown): CustomNodeAttribute[] {
+  if (!Array.isArray(raw)) return [];
+  const result: CustomNodeAttribute[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < raw.length && result.length < 20; i++) {
+    const item = raw[i];
+    if (!isPlainObject(item)) continue;
+    if (typeof item.key !== 'string') continue;
+    const key = item.key.trim().slice(0, 48);
+    if (!key) continue;
+    const value =
+      typeof item.value === 'string'
+        ? item.value.trim().slice(0, 160)
+        : typeof item.value === 'number' && Number.isFinite(item.value)
+        ? String(item.value)
+        : typeof item.value === 'boolean'
+        ? item.value
+          ? 'Ya'
+          : 'Tidak'
+        : '';
+    let id = sanitizeSafeId(item.id, 'attr', i);
+    if (seenIds.has(id)) {
+      id = `${id.slice(0, 68)}-${i}`;
+    }
+    seenIds.add(id);
+    result.push({ id, key, value });
+  }
+  return result;
+}
+
 const FALLBACK_TITLE_STYLE: NodeTextStyle = {
   fontFamily: 'Plus Jakarta Sans',
   fontSize: 15,
@@ -357,6 +405,9 @@ export function trySanitizeBoardDocument(
           .map((s) => s.slice(0, 8))
       : [];
 
+    const tags = sanitizeTags(n.tags);
+    const customAttributes = sanitizeCustomAttributes(n.customAttributes);
+
     const timestampStamp =
       typeof n.timestampStamp === 'string' && n.timestampStamp.trim()
         ? n.timestampStamp.trim().slice(0, 64)
@@ -390,6 +441,8 @@ export function trySanitizeBoardDocument(
       title: typeof n.title === 'string' ? n.title.slice(0, 500) : '',
       body: typeof n.body === 'string' ? n.body.slice(0, 10_000) : '',
       symbols,
+      tags,
+      customAttributes,
       timestampStamp,
       style,
       bodyStyle,

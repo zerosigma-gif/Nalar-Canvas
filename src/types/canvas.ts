@@ -72,6 +72,12 @@ export type NodeKind =
   | 'star-center'
   | 'lotus-core';
 
+export interface CustomNodeAttribute {
+  id: string;
+  key: string;
+  value: string;
+}
+
 export interface CanvasNode {
   id: string;
   parentId?: string | null;
@@ -82,6 +88,8 @@ export interface CanvasNode {
   title: string;
   body: string;
   symbols: string[];
+  tags?: string[];
+  customAttributes?: CustomNodeAttribute[];
   timestampStamp?: string | null;
   style: NodeTextStyle;
   bodyStyle?: NodeTextStyle;

@@ -47,6 +47,17 @@ export function estimateNodeHeight(node: CanvasNode, hasChildren = false): numbe
     h += 74 + node.table.rows.length * 32;
   }
 
+  if (node.tags && node.tags.length > 0) {
+    const tagTextLen = node.tags.map((t) => `#${t}`).join(' · ').length;
+    const charsPerTagLine = Math.max(20, Math.floor(innerW / 6.6));
+    const tagLines = Math.max(1, Math.ceil(tagTextLen / charsPerTagLine));
+    h += 18 + tagLines * 16;
+  }
+
+  if (node.customAttributes && node.customAttributes.length > 0) {
+    h += 18 + node.customAttributes.length * 18;
+  }
+
   if (node.timestampStamp || hasChildren) {
     h += 32;
   }

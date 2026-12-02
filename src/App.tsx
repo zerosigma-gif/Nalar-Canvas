@@ -1089,6 +1089,8 @@ export default function App() {
         patch.media !== undefined ||
         patch.timestampStamp !== undefined ||
         patch.symbols !== undefined ||
+        patch.tags !== undefined ||
+        patch.customAttributes !== undefined ||
         patch.style !== undefined;
       commitBoardChange(
         (prev) => {

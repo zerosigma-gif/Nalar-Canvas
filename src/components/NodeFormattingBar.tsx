@@ -16,6 +16,7 @@ import {
   Spline,
   X,
   ArrowRight,
+  Tag,
 } from 'lucide-react';
 import {
   CanvasEdge,
@@ -31,6 +32,7 @@ import {
   createDefaultTable,
   resolveBodyStyle,
 } from '../utils/templates';
+import { NodeAttributesPopover } from './NodeAttributesPopover';
 import { SymbolPopover } from './SymbolPopover';
 
 interface NodeFormattingBarProps {
@@ -72,11 +74,13 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
   const [showColorMenu, setShowColorMenu] = useState(false);
   const [showEdgeColorMenu, setShowEdgeColorMenu] = useState(false);
   const [showSymbolMenu, setShowSymbolMenu] = useState(false);
+  const [showAttributeMenu, setShowAttributeMenu] = useState(false);
 
   useEffect(() => {
     setShowColorMenu(false);
     setShowEdgeColorMenu(false);
     setShowSymbolMenu(false);
+    setShowAttributeMenu(false);
   }, [node?.id, selectedEdge?.id]);
 
   const nodeTitleMap = useMemo(() => {
@@ -184,6 +188,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
   const currentAlign = activeStyle.align || 'left';
   const alignLabel =
     currentAlign === 'center' ? 'Tengah' : currentAlign === 'right' ? 'Kanan' : 'Kiri';
+  const attributeCount = (node.tags?.length ?? 0) + (node.customAttributes?.length ?? 0);
 
   const updateStyle = (patch: Partial<CanvasNode['style']>) => {
     if (activeTextTarget === 'body') {
@@ -412,6 +417,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
               setShowColorMenu((v) => !v);
               setShowEdgeColorMenu(false);
               setShowSymbolMenu(false);
+              setShowAttributeMenu(false);
             }}
             title={`Warna Huruf (${targetLabel}) & Kartu`}
             aria-label={`Warna Huruf ${targetLabel} dan Kartu`}
@@ -435,6 +441,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
               setShowEdgeColorMenu((v) => !v);
               setShowColorMenu(false);
               setShowSymbolMenu(false);
+              setShowAttributeMenu(false);
             }}
             title="Warna Garis Penghubung"
             aria-label="Warna Garis Penghubung"
@@ -461,6 +468,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
               setShowSymbolMenu((v) => !v);
               setShowColorMenu(false);
               setShowEdgeColorMenu(false);
+              setShowAttributeMenu(false);
             }}
             title="Sisipkan Simbol"
             aria-label="Sisipkan Simbol"
@@ -474,6 +482,32 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
             <span className="hidden lg:inline">Simbol</span>
           </button>
 
+          {/* Custom Tags & Attributes Popover Trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowAttributeMenu((v) => !v);
+              setShowColorMenu(false);
+              setShowEdgeColorMenu(false);
+              setShowSymbolMenu(false);
+            }}
+            title="Label & Atribut Kustom Node"
+            aria-label="Label dan Atribut Kustom Node"
+            className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              showAttributeMenu || attributeCount > 0
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Tag className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">Label</span>
+            {attributeCount > 0 && (
+              <span className="text-[10px] font-mono tabular-nums opacity-85">
+                {attributeCount}
+              </span>
+            )}
+          </button>
+
           {/* Visual Media */}
           <button
             type="button"
@@ -481,6 +515,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
               setShowColorMenu(false);
               setShowEdgeColorMenu(false);
               setShowSymbolMenu(false);
+              setShowAttributeMenu(false);
               onOpenMediaModal(node.id);
             }}
             title="Sematkan Media Visual"
@@ -796,6 +831,27 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
               onClearNodeSymbols={handleClearSymbols}
               onInsertIntoText={handleInsertIntoText}
               onClose={() => setShowSymbolMenu(false)}
+            />
+          </div>
+        </>
+      )}
+
+      {/* Viewport-safe Custom Tags & Attributes Popover */}
+      {showAttributeMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-30"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setShowAttributeMenu(false);
+            }}
+          />
+          <div className="fixed top-[120px] left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)]">
+            <NodeAttributesPopover
+              node={node}
+              allNodes={nodes}
+              onUpdateNode={onUpdateNode}
+              onClose={() => setShowAttributeMenu(false)}
             />
           </div>
         </>

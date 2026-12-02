@@ -120,6 +120,7 @@ interface NodeLayoutBox {
   h: number;
   titleLines: string[];
   bodyLines: string[];
+  tagLines: string[];
   imgEl: HTMLImageElement | null;
 }
 
@@ -168,6 +169,14 @@ export async function renderBoardToCanvas(
     mctx.font = `${bStyle.italic ? 'italic ' : ''}${bStyle.bold ? '700' : '400'} ${bodySize}px "${bodyFontFamily}", sans-serif`;
     const bodyLines = node.body ? wrapTextLines(mctx, node.body, innerW) : [];
 
+    mctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+    const tagSummary =
+      node.tags && node.tags.length > 0
+        ? node.tags.map((t) => `#${t}`).join(' · ')
+        : '';
+    const tagLines = tagSummary ? wrapTextLines(mctx, tagSummary, innerW) : [];
+    const attrs = node.customAttributes ?? [];
+
     let h = 16; // top padding
     h += titleLines.length * (titleSize * 1.35);
     if (bodyLines.length > 0) {
@@ -180,12 +189,18 @@ export async function renderBoardToCanvas(
     if (node.table && node.table.columns.length > 0) {
       h += 12 + 28 + node.table.rows.length * 26;
     }
+    if (tagLines.length > 0) {
+      h += 14 + tagLines.length * 15;
+    }
+    if (attrs.length > 0) {
+      h += 14 + attrs.length * 17;
+    }
     if (node.timestampStamp) {
       h += 10 + 16;
     }
     h += 14; // bottom padding
 
-    boxes.set(node.id, { node, w, h, titleLines, bodyLines, imgEl });
+    boxes.set(node.id, { node, w, h, titleLines, bodyLines, tagLines, imgEl });
   }
 
   // Compute bounding box
@@ -768,7 +783,7 @@ export async function renderBoardToCanvas(
 
   // Draw nodes
   for (const box of boxes.values()) {
-    const { node, w, h, titleLines, bodyLines, imgEl } = box;
+    const { node, w, h, titleLines, bodyLines, tagLines, imgEl } = box;
     const x = node.x;
     const y = node.y;
 
@@ -899,6 +914,53 @@ export async function renderBoardToCanvas(
       });
     }
 
+    // Custom Tags
+    if (tagLines.length > 0) {
+      cursorY += 8;
+      ctx.strokeStyle = isDarkCard ? '#334155' : '#E2E8F0';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x + 16, cursorY);
+      ctx.lineTo(x + w - 16, cursorY);
+      ctx.stroke();
+      cursorY += 6;
+
+      ctx.fillStyle = isDarkCard ? '#7DD3FC' : '#1D4ED8';
+      ctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+      for (const line of tagLines) {
+        cursorY += 12;
+        ctx.fillText(line, x + 16, cursorY);
+        cursorY += 3;
+      }
+    }
+
+    // Custom Key-Value Attributes
+    const attrs = node.customAttributes ?? [];
+    if (attrs.length > 0) {
+      cursorY += 8;
+      ctx.strokeStyle = isDarkCard ? '#334155' : '#E2E8F0';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x + 16, cursorY);
+      ctx.lineTo(x + w - 16, cursorY);
+      ctx.stroke();
+      cursorY += 6;
+
+      for (const attr of attrs) {
+        cursorY += 13;
+        ctx.fillStyle = isDarkCard ? '#94A3B8' : '#64748B';
+        ctx.font = '500 10.5px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText(attr.key.slice(0, 18), x + 16, cursorY);
+
+        const valStr = (attr.value || '—').slice(0, 26);
+        ctx.fillStyle = isDarkCard ? '#F1F5F9' : '#0F172A';
+        ctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+        const valW = ctx.measureText(valStr).width;
+        ctx.fillText(valStr, Math.max(x + w * 0.45, x + w - 16 - valW), cursorY);
+        cursorY += 4;
+      }
+    }
+
     // Timestamp
     if (node.timestampStamp) {
       cursorY += 10;
@@ -965,6 +1027,27 @@ export async function exportAsPdf(doc: BoardDocument, darkMode: boolean): Promis
       ensurePdfSpace(wrapped.length * 13 + 6);
       pdf.text(wrapped, indentX + 8, py);
       py += wrapped.length * 13 + 4;
+    }
+    if ((node.tags?.length ?? 0) > 0) {
+      ensurePdfSpace(16);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(37, 99, 235);
+      const tagLine = `Label: ${(node.tags ?? []).map((t) => `#${t}`).join(' · ')}`;
+      const wrappedTags = pdf.splitTextToSize(tagLine, 545 - indentX);
+      pdf.text(wrappedTags, indentX + 8, py);
+      py += wrappedTags.length * 11 + 3;
+    }
+    if ((node.customAttributes?.length ?? 0) > 0) {
+      for (const attr of node.customAttributes ?? []) {
+        ensurePdfSpace(14);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8.5);
+        pdf.setTextColor(71, 85, 105);
+        pdf.text(`${attr.key}: ${attr.value || '-'}`, indentX + 8, py);
+        py += 11.5;
+      }
+      py += 2;
     }
     if (node.timestampStamp) {
       ensurePdfSpace(14);
@@ -1150,6 +1233,48 @@ export async function exportAsDocx(doc: BoardDocument): Promise<void> {
       );
     }
 
+    if ((node.tags?.length ?? 0) > 0) {
+      children.push(
+        new Paragraph({
+          spacing: { after: 80 },
+          children: [
+            new TextRun({
+              text: `Label: ${(node.tags ?? []).map((t) => `#${t}`).join(' · ')}`,
+              font: 'Plus Jakarta Sans',
+              size: 18,
+              bold: true,
+              color: '2563EB',
+            }),
+          ],
+        })
+      );
+    }
+
+    if ((node.customAttributes?.length ?? 0) > 0) {
+      for (const attr of node.customAttributes ?? []) {
+        children.push(
+          new Paragraph({
+            spacing: { after: 40 },
+            children: [
+              new TextRun({
+                text: `${attr.key}: `,
+                font: 'Plus Jakarta Sans',
+                size: 18,
+                color: '64748B',
+              }),
+              new TextRun({
+                text: attr.value || '-',
+                font: 'Plus Jakarta Sans',
+                size: 18,
+                bold: true,
+                color: '0F172A',
+              }),
+            ],
+          })
+        );
+      }
+    }
+
     if (node.timestampStamp) {
       children.push(
         new Paragraph({
@@ -1325,6 +1450,28 @@ export async function exportAsPptx(doc: BoardDocument, darkMode: boolean): Promi
       });
     }
 
+    if ((node.tags?.length ?? 0) > 0 || (node.customAttributes?.length ?? 0) > 0) {
+      const metaParts: string[] = [];
+      if ((node.tags?.length ?? 0) > 0) {
+        metaParts.push((node.tags ?? []).map((t) => `#${t}`).join(' · '));
+      }
+      if ((node.customAttributes?.length ?? 0) > 0) {
+        metaParts.push(
+          (node.customAttributes ?? [])
+            .map((a) => `${a.key}: ${a.value || '-'}`)
+            .join('  |  ')
+        );
+      }
+      slide.addText(metaParts.join('\n'), {
+        x: 0.7,
+        y: node.table ? 6.0 : 5.6,
+        w: 11.9,
+        h: 0.9,
+        fontSize: 11,
+        color: '475569',
+      });
+    }
+
     if (node.timestampStamp) {
       slide.addText(`Stamp: ${node.timestampStamp}`, {
         x: 0.7,
@@ -1393,6 +1540,16 @@ function formatMarkdownNodeDetails(node: CanvasNode, lines: string[]): void {
       .join('\n');
     lines.push('');
     lines.push(formattedBody);
+  }
+  if ((node.tags?.length ?? 0) > 0) {
+    lines.push('');
+    lines.push(`- **Label:** ${(node.tags ?? []).map((t) => `\`#${t}\``).join(' · ')}`);
+  }
+  if ((node.customAttributes?.length ?? 0) > 0) {
+    if ((node.tags?.length ?? 0) === 0) lines.push('');
+    for (const attr of node.customAttributes ?? []) {
+      lines.push(`- **${attr.key}:** ${attr.value || '-'}`);
+    }
   }
   if (node.timestampStamp) {
     lines.push('');

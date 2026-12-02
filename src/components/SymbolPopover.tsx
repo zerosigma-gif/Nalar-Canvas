@@ -18,6 +18,10 @@ const SYMBOL_GROUPS: { label: string; items: string[] }[] = [
     items: ['★', '✦', '⚡', '⚑', '✓', '✕', '!', '?', '◉', '✿', '⌘', '◈'],
   },
   {
+    label: 'Oposisi, Relasi & Status',
+    items: ['⊕', '⊖', '⊥', '∥', '⊢', '⊨', '⚖', '⚠', '⊘', '≡', '≢', '⧖'],
+  },
+  {
     label: 'Panah & Alur',
     items: ['→', '←', '↑', '↓', '↔', '➜', '↗', '↘', '↺', '↻', '⇒', '⇔'],
   },
@@ -42,6 +46,7 @@ export const SymbolPopover: React.FC<SymbolPopoverProps> = ({
   const [mode, setMode] = useState<SymbolInsertMode>(() =>
     activeTextTarget === 'body' ? 'content' : 'badge'
   );
+  const [customSymbol, setCustomSymbol] = useState('');
 
   const handleSymbolClick = (sym: string) => {
     if (mode === 'badge') {
@@ -49,6 +54,14 @@ export const SymbolPopover: React.FC<SymbolPopoverProps> = ({
     } else {
       onInsertIntoText(activeTextTarget, sym);
     }
+  };
+
+  const handleCustomSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = customSymbol.trim().slice(0, 8);
+    if (!cleaned) return;
+    handleSymbolClick(cleaned);
+    setCustomSymbol('');
   };
 
   return (
@@ -101,6 +114,25 @@ export const SymbolPopover: React.FC<SymbolPopoverProps> = ({
           Isi Node
         </button>
       </div>
+
+      <form onSubmit={handleCustomSubmit} className="flex items-center gap-1.5 mb-2.5">
+        <input
+          type="text"
+          value={customSymbol}
+          onChange={(e) => setCustomSymbol(e.target.value)}
+          maxLength={8}
+          placeholder="Simbol / emoji kustom..."
+          aria-label="Simbol Kustom"
+          className="flex-1 min-w-0 h-7 px-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+        />
+        <button
+          type="submit"
+          disabled={!customSymbol.trim()}
+          className="h-7 px-2 rounded-lg bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white text-[11px] font-medium whitespace-nowrap shrink-0"
+        >
+          Pakai
+        </button>
+      </form>
 
       {mode === 'badge' && activeSymbols.length > 0 && (
         <div className="mb-2.5 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 flex items-center justify-between gap-2">

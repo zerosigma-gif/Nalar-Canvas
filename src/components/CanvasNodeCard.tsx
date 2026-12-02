@@ -37,6 +37,30 @@ interface CanvasNodeCardProps {
   onMeasureHeight?: (nodeId: string, height: number) => void;
 }
 
+function getSemanticTagClass(tag: string, isDarkCard: boolean): string {
+  const lower = tag.toLowerCase();
+  if (
+    lower.includes('kontra') ||
+    lower.includes('bertolak') ||
+    lower.includes('risiko') ||
+    lower.includes('konflik')
+  ) {
+    return isDarkCard ? 'text-rose-300' : 'text-rose-700';
+  }
+  if (
+    lower.includes('pro') ||
+    lower.includes('dukung') ||
+    lower.includes('valid') ||
+    lower.includes('komplementer')
+  ) {
+    return isDarkCard ? 'text-emerald-300' : 'text-emerald-700';
+  }
+  if (lower.includes('prioritas') || lower.includes('kritis')) {
+    return isDarkCard ? 'text-amber-300' : 'text-amber-700';
+  }
+  return isDarkCard ? 'text-sky-300' : 'text-blue-700';
+}
+
 export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   node,
   isSelected,
@@ -395,6 +419,68 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
             onChange={handleTableChange}
             onRemoveTable={() => onUpdateNode(node.id, { table: null })}
           />
+        )}
+
+        {/* Custom Tags / Labels (unboxed zero-pill metadata typography) */}
+        {(node.tags?.length ?? 0) > 0 && (
+          <div
+            className={`mt-2.5 pt-2 border-t flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-medium leading-snug ${
+              isDarkCard ? 'border-slate-700/70' : 'border-slate-200/80'
+            }`}
+          >
+            {(node.tags ?? []).map((tag, idx) => (
+              <span
+                key={`${tag}-${idx}`}
+                className={`inline-flex items-center gap-1.5 ${getSemanticTagClass(
+                  tag,
+                  isDarkCard
+                )}`}
+              >
+                {idx > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className={isDarkCard ? 'text-slate-600' : 'text-slate-300'}
+                  >
+                    ·
+                  </span>
+                )}
+                <span>#{tag}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Custom Key-Value Attributes (hairline-divided metadata list) */}
+        {(node.customAttributes?.length ?? 0) > 0 && (
+          <div
+            className={`${
+              (node.tags?.length ?? 0) > 0 ? 'mt-2' : 'mt-2.5'
+            } pt-2 border-t space-y-1 text-[11px] leading-snug ${
+              isDarkCard ? 'border-slate-700/70' : 'border-slate-200/80'
+            }`}
+          >
+            {(node.customAttributes ?? []).map((attr) => (
+              <div
+                key={attr.id}
+                className="flex items-baseline justify-between gap-2"
+              >
+                <span
+                  className={`truncate shrink-0 max-w-[46%] ${
+                    isDarkCard ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  {attr.key}
+                </span>
+                <span
+                  className={`font-medium text-right break-words tabular-nums ${
+                    isDarkCard ? 'text-slate-100' : 'text-slate-800'
+                  }`}
+                >
+                  {attr.value || '—'}
+                </span>
+              </div>
+            ))}
+          </div>
         )}
 
         {/* Footer metadata: Timestamp stamp + child collapse */}

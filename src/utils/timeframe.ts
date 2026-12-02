@@ -117,6 +117,17 @@ export function estimateTimeframeCardHeight(node: CanvasNode): number {
     h += 58 + node.table.rows.length * 30;
   }
 
+  if (node.tags && node.tags.length > 0) {
+    const tagTextLen = node.tags.map((t) => `#${t}`).join(' · ').length;
+    const charsPerTagLine = Math.max(20, Math.floor(innerW / 6.6));
+    const tagLines = Math.max(1, Math.ceil(tagTextLen / charsPerTagLine));
+    h += 16 + tagLines * 16;
+  }
+
+  if (node.customAttributes && node.customAttributes.length > 0) {
+    h += 16 + node.customAttributes.length * 18;
+  }
+
   if (node.timestampStamp) {
     h += 30;
   }

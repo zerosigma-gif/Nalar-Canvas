@@ -2,7 +2,7 @@ import { BoardDocument } from '../types/canvas';
 import { sanitizeBoardDocument, trySanitizeBoardDocument } from './boardSanitize';
 
 export const MIN_SUPPORTED_SCHEMA_VERSION = 0;
-export const LOCAL_BOARD_SCHEMA_VERSION = 3;
+export const LOCAL_BOARD_SCHEMA_VERSION = 4;
 export const MAX_LOCAL_BOARD_FILE_BYTES = 8 * 1024 * 1024; // 8 MB local file guard
 export const MAX_WS_SAFE_BOARD_BYTES = 2_800_000; // Leave headroom under 3 MB WebSocket limit
 
@@ -274,12 +274,29 @@ function migrateV2ToV3(rawBoard: Record<string, unknown>): Record<string, unknow
   };
 }
 
+function migrateV3ToV4(rawBoard: Record<string, unknown>): Record<string, unknown> {
+  const rawNodes = Array.isArray(rawBoard.nodes) ? rawBoard.nodes : [];
+  const nodes = rawNodes.map((item) => {
+    if (!isPlainRecord(item)) return item;
+    return {
+      ...item,
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      customAttributes: Array.isArray(item.customAttributes) ? item.customAttributes : [],
+    };
+  });
+  return {
+    ...rawBoard,
+    nodes,
+  };
+}
+
 type BoardSchemaMigrationStep = (board: Record<string, unknown>) => Record<string, unknown>;
 
 const BOARD_SCHEMA_MIGRATIONS: Record<number, BoardSchemaMigrationStep> = {
   0: migrateV0ToV1,
   1: migrateV1ToV2,
   2: migrateV2ToV3,
+  3: migrateV3ToV4,
 };
 
 /**

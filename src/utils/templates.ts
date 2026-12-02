@@ -109,6 +109,26 @@ export const FRAME_COLOR_PRESETS = [
   { name: 'Batu Netral', value: '#475569' },
 ];
 
+export const NODE_TAG_PRESETS = [
+  'Pro / Mendukung',
+  'Kontra / Bertolak Belakang',
+  'Asosiasi',
+  'Komplementer',
+  'Sekuensial',
+  'Prioritas Tinggi',
+  'Risiko',
+  'Tervalidasi',
+] as const;
+
+export const NODE_ATTRIBUTE_KEY_SUGGESTIONS: { key: string; sampleValues: string[] }[] = [
+  { key: 'Polaritas', sampleValues: ['Mendukung', 'Bertolak Belakang', 'Netral'] },
+  { key: 'Sifat Relasi', sampleValues: ['Asosiasi', 'Komplementer', 'Sekuensial', 'Kontradiksi'] },
+  { key: 'Prioritas', sampleValues: ['Tinggi', 'Sedang', 'Rendah'] },
+  { key: 'Status', sampleValues: ['Aktif', 'Menunggu', 'Selesai'] },
+  { key: 'PIC', sampleValues: ['Tim Produk', 'Tim Teknis'] },
+  { key: 'Bobot', sampleValues: ['Kritis', 'Penting', 'Opsional'] },
+];
+
 export function hexToRgba(hex: string, alpha: number): string {
   const cleaned = (hex || '#2563EB').trim().replace('#', '');
   const full =
@@ -230,6 +250,8 @@ export function createBlankNode(partial: Partial<CanvasNode> = {}): CanvasNode {
     title: partial.title ?? 'Ide Baru',
     body: partial.body ?? '',
     symbols: partial.symbols ?? [],
+    tags: partial.tags ?? [],
+    customAttributes: partial.customAttributes ?? [],
     timestampStamp: partial.timestampStamp ?? null,
     style: {
       ...DEFAULT_TEXT_STYLE,
