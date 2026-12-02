@@ -1573,15 +1573,30 @@ export default function App() {
     showToast('Kanvas kosong (From Scratch) siap digunakan.');
   }, [commitBoardChange, roomId, showToast]);
 
-  // Organize / Realign existing nodes into template pattern
+  // Organize / Realign existing nodes into template pattern (preserving Frames & small-set order)
   const handleOrganizeLayout = useCallback(
     (targetTemplateId?: TemplateId) => {
       commitBoardChange((prev) => organizeBoardByTemplate(prev, targetTemplateId));
-      setTimeout(() => handleFitView(), 60);
+      if (targetTemplateId) {
+        setTimeout(() => handleFitView(), 60);
+      }
       const activeName = targetTemplateId ?? boardRef.current.templateId;
-      showToast(`Tata letak dirapikan sesuai pola ${activeName}.`);
+      const hasFrames = (boardRef.current.frames?.length ?? 0) > 0;
+      showToast(
+        hasFrames
+          ? `Tata letak dirapikan sesuai pola ${activeName} (grup frame tetap terjaga).`
+          : `Tata letak dirapikan sesuai pola ${activeName}.`
+      );
     },
     [commitBoardChange, handleFitView, showToast]
+  );
+
+  const handleOrganizeFrame = useCallback(
+    (frameId: string) => {
+      commitBoardChange((prev) => organizeBoardByTemplate(prev, undefined, frameId));
+      showToast('Node di dalam frame berhasil dirapikan.');
+    },
+    [commitBoardChange, showToast]
   );
 
   const handleToggleAutoOrganize = useCallback(() => {
@@ -1589,14 +1604,13 @@ export default function App() {
       const next = !prev;
       if (next) {
         commitBoardChange((b) => organizeBoardByTemplate(b));
-        setTimeout(() => handleFitView(), 60);
         showToast('Auto-Rapikan diaktifkan: cabang otomatis tersusun rapi.');
       } else {
         showToast('Auto-Rapikan dimatikan.');
       }
       return next;
     });
-  }, [commitBoardChange, handleFitView, showToast]);
+  }, [commitBoardChange, showToast]);
 
   // Presentation Mode: sequential node ordering & camera focus
   const presentationOrder = useMemo(
@@ -2745,6 +2759,7 @@ export default function App() {
           onResizeFrame={handleResizeFrame}
           onUpdateFrame={handleUpdateFrame}
           onFitFrameToNodes={handleFitFrameToNodes}
+          onOrganizeFrame={handleOrganizeFrame}
           onDeleteFrame={handleDeleteFrame}
           onSpawnChild={handleSpawnChild}
           onConnectClick={handleConnectClick}

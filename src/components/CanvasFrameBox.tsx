@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, GripVertical, Palette, Scan, Trash2 } from 'lucide-react';
+import { Check, GripVertical, Palette, Scan, Trash2, Workflow } from 'lucide-react';
 import { CanvasFrame, InteractionTool } from '../types/canvas';
 import { FRAME_COLOR_PRESETS, hexToRgba, isDarkHexColor } from '../utils/templates';
 
@@ -17,6 +17,7 @@ interface CanvasFrameBoxProps {
   onUpdateFrame: (frameId: string, patch: Partial<CanvasFrame>, recordHistory?: boolean) => void;
   onBeginFrameTitleEdit?: (frameId: string) => void;
   onFitToNodes: (frameId: string) => void;
+  onOrganizeFrame?: (frameId: string) => void;
   onDeleteFrame: (frameId: string) => void;
 }
 
@@ -34,6 +35,7 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
   onUpdateFrame,
   onBeginFrameTitleEdit,
   onFitToNodes,
+  onOrganizeFrame,
   onDeleteFrame,
 }) => {
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
@@ -253,6 +255,25 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                disabled={groupedNodeCount === 0}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOrganizeFrame?.(frame.id);
+                }}
+                title={
+                  groupedNodeCount > 0
+                    ? 'Rapikan Node di Dalam Frame'
+                    : 'Masukkan node ke dalam frame terlebih dahulu'
+                }
+                aria-label="Rapikan Node di Dalam Frame"
+                className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              >
+                <Workflow className="w-3.5 h-3.5" />
+              </button>
 
               <button
                 type="button"

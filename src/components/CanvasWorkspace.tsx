@@ -46,6 +46,7 @@ interface CanvasWorkspaceProps {
   onResizeFrame: (frameId: string, width: number, height: number, commit?: boolean) => void;
   onUpdateFrame: (frameId: string, patch: Partial<CanvasFrame>, recordHistory?: boolean) => void;
   onFitFrameToNodes: (frameId: string) => void;
+  onOrganizeFrame?: (frameId: string) => void;
   onDeleteFrame: (frameId: string) => void;
   onSpawnChild: (parentId: string) => void;
   onConnectClick: (nodeId: string) => void;
@@ -81,6 +82,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onResizeFrame,
   onUpdateFrame,
   onFitFrameToNodes,
+  onOrganizeFrame,
   onDeleteFrame,
   onSpawnChild,
   onConnectClick,
@@ -573,6 +575,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onStartResize={handleStartFrameResize}
             onUpdateFrame={onUpdateFrame}
             onFitToNodes={onFitFrameToNodes}
+            onOrganizeFrame={onOrganizeFrame}
             onDeleteFrame={onDeleteFrame}
           />
         ))}

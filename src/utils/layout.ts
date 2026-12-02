@@ -1,10 +1,12 @@
 import {
   BoardDocument,
   CanvasEdge,
+  CanvasFrame,
   CanvasNode,
   ConnectorStyle,
   TemplateId,
 } from '../types/canvas';
+import { isNodeInsideFrame } from './frameGrouping';
 import { resolveBodyStyle } from './templates';
 import {
   computeTimeframeGrid,
@@ -73,7 +75,20 @@ interface HierarchyGraph {
   roots: string[];
 }
 
-function buildHierarchy(nodes: CanvasNode[], edges: CanvasEdge[], templateId: TemplateId): HierarchyGraph {
+function compareVisualOrder(a: CanvasNode, b: CanvasNode): number {
+  const bandA = Math.round(a.y / 80);
+  const bandB = Math.round(b.y / 80);
+  if (bandA !== bandB) return bandA - bandB;
+  if (Math.abs(a.x - b.x) > 16) return a.x - b.x;
+  return a.y - b.y;
+}
+
+function buildHierarchy(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  templateId: TemplateId,
+  sortMode: 'vertical-kids' | 'horizontal-kids' = 'vertical-kids'
+): HierarchyGraph {
   const nodeMap = new Map<string, CanvasNode>();
   for (const n of nodes) nodeMap.set(n.id, n);
 
@@ -98,7 +113,6 @@ function buildHierarchy(nodes: CanvasNode[], edges: CanvasEdge[], templateId: Te
       }
     }
   } else {
-    // In fishbone, edges might point cat -> head OR parent -> child
     const head = nodes.find((n) => n.kind === 'fishbone-head');
     for (const e of edges) {
       if (!nodeMap.has(e.sourceId) || !nodeMap.has(e.targetId) || e.sourceId === e.targetId) {
@@ -145,29 +159,142 @@ function buildHierarchy(nodes: CanvasNode[], edges: CanvasEdge[], templateId: Te
     }
   }
 
-  // Prioritize special core kinds first in roots
+  // Preserve visual spatial order among sibling children
+  for (const [pid, kids] of childrenMap.entries()) {
+    kids.sort((a, b) => {
+      const na = nodeMap.get(a)!;
+      const nb = nodeMap.get(b)!;
+      if (sortMode === 'horizontal-kids') {
+        if (Math.abs(na.x - nb.x) > 20) return na.x - nb.x;
+        return na.y - nb.y;
+      }
+      if (Math.abs(na.y - nb.y) > 20) return na.y - nb.y;
+      return na.x - nb.x;
+    });
+    childrenMap.set(pid, kids);
+  }
+
+  // Prioritize template core node if present; otherwise preserve user's visual reading order
+  const isSpecialCore = (k: CanvasNode['kind']) =>
+    (templateId === 'fishbone' && k === 'fishbone-head') ||
+    (templateId === 'star-bursting' && k === 'star-center') ||
+    (templateId === 'lotus-blossom' && k === 'lotus-core');
+
   roots.sort((a, b) => {
     const na = nodeMap.get(a)!;
     const nb = nodeMap.get(b)!;
-    const isCore = (k: CanvasNode['kind']) =>
-      k === 'fishbone-head' || k === 'star-center' || k === 'lotus-core';
-    if (isCore(na.kind) && !isCore(nb.kind)) return -1;
-    if (!isCore(na.kind) && isCore(nb.kind)) return 1;
-    const ka = childrenMap.get(a)?.length ?? 0;
-    const kb = childrenMap.get(b)?.length ?? 0;
-    return kb - ka;
+    const ca = isSpecialCore(na.kind);
+    const cb = isSpecialCore(nb.kind);
+    if (ca && !cb) return -1;
+    if (!ca && cb) return 1;
+    return compareVisualOrder(na, nb);
   });
 
   return { nodeMap, childrenMap, roots };
 }
 
-function layoutMindMapping(graph: HierarchyGraph): Map<string, { x: number; y: number }> {
-  const positions = new Map<string, { x: number; y: number }>();
-  const { nodeMap, childrenMap, roots } = graph;
-  if (roots.length === 0) return positions;
+function getVisibleNodesAndCollapsedMap(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  templateId: TemplateId
+): {
+  visibleNodes: CanvasNode[];
+  hiddenByVisibleAncestor: Map<string, string[]>;
+} {
+  const rawGraph = buildHierarchy(nodes, edges, templateId);
+  const hiddenIds = new Set<string>();
+  const hiddenByVisibleAncestor = new Map<string, string[]>();
 
-  const V_GAP = 34;
-  const H_GAP = 86;
+  const collectHidden = (collapsedRootId: string, pid: string) => {
+    for (const kid of rawGraph.childrenMap.get(pid) ?? []) {
+      if (!hiddenIds.has(kid)) {
+        hiddenIds.add(kid);
+        const list = hiddenByVisibleAncestor.get(collapsedRootId) ?? [];
+        list.push(kid);
+        hiddenByVisibleAncestor.set(collapsedRootId, list);
+        collectHidden(collapsedRootId, kid);
+      }
+    }
+  };
+
+  for (const n of nodes) {
+    if (n.collapsed && !hiddenIds.has(n.id)) {
+      collectHidden(n.id, n.id);
+    }
+  }
+
+  return {
+    visibleNodes: nodes.filter((n) => !hiddenIds.has(n.id)),
+    hiddenByVisibleAncestor,
+  };
+}
+
+function computeNodesBoundingBox(
+  nodes: CanvasNode[],
+  positions?: Map<string, { x: number; y: number }>
+): { minX: number; minY: number; maxX: number; maxY: number; width: number; height: number } | null {
+  if (nodes.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of nodes) {
+    const pos = positions?.get(n.id);
+    const x = pos ? pos.x : n.x;
+    const y = pos ? pos.y : n.y;
+    const h = estimateNodeHeight(n);
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x + (n.width || 248));
+    maxY = Math.max(maxY, y + h);
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
+}
+
+function shiftPositionsToAnchorCenter(
+  nodes: CanvasNode[],
+  positions: Map<string, { x: number; y: number }>,
+  targetCenterX: number,
+  targetCenterY: number
+): void {
+  const newBox = computeNodesBoundingBox(nodes, positions);
+  if (!newBox) return;
+  const newCenterX = (newBox.minX + newBox.maxX) / 2;
+  const newCenterY = (newBox.minY + newBox.maxY) / 2;
+  const dx = Math.round(targetCenterX - newCenterX);
+  const dy = Math.round(targetCenterY - newCenterY);
+  if (dx === 0 && dy === 0) return;
+  for (const [id, pos] of positions.entries()) {
+    positions.set(id, { x: pos.x + dx, y: pos.y + dy });
+  }
+}
+
+interface ComponentLayoutBlock {
+  rootId: string;
+  origMinX: number;
+  origMinY: number;
+  origMaxX: number;
+  origMaxY: number;
+  width: number;
+  height: number;
+  localPositions: Map<string, { x: number; y: number }>;
+}
+
+function layoutHorizontalComponentLocal(
+  rootId: string,
+  graph: HierarchyGraph,
+  allowBilateral: boolean
+): ComponentLayoutBlock {
+  const { nodeMap, childrenMap } = graph;
+  const V_GAP = 26;
+  const H_GAP = 64;
 
   const spanCache = new Map<string, number>();
   const getSpan = (id: string): number => {
@@ -189,10 +316,12 @@ function layoutMindMapping(graph: HierarchyGraph): Map<string, { x: number; y: n
     return span;
   };
 
+  const rawPos = new Map<string, { x: number; y: number }>();
+
   const placeSubtree = (id: string, x: number, centerY: number, dir: 1 | -1) => {
     const node = nodeMap.get(id)!;
     const selfH = estimateNodeHeight(node);
-    positions.set(id, { x: Math.round(x), y: Math.round(centerY - selfH / 2) });
+    rawPos.set(id, { x: Math.round(x), y: Math.round(centerY - selfH / 2) });
 
     const kids = node.collapsed ? [] : childrenMap.get(id) ?? [];
     if (kids.length === 0) return;
@@ -214,76 +343,227 @@ function layoutMindMapping(graph: HierarchyGraph): Map<string, { x: number; y: n
     }
   };
 
-  // Primary root uses bilateral radial split; extra disconnected roots stack cleanly below
-  const primaryRootId = roots[0];
-  const primaryRoot = nodeMap.get(primaryRootId)!;
-  const primaryH = estimateNodeHeight(primaryRoot);
-  const rootX = -primaryRoot.width / 2;
-  const rootCenterY = 0;
-  positions.set(primaryRootId, {
-    x: Math.round(rootX),
-    y: Math.round(rootCenterY - primaryH / 2),
-  });
+  const root = nodeMap.get(rootId)!;
+  const rootH = estimateNodeHeight(root);
+  const rootKids = root.collapsed ? [] : childrenMap.get(rootId) ?? [];
 
-  const primaryKids = primaryRoot.collapsed ? [] : childrenMap.get(primaryRootId) ?? [];
-  const rightKids: string[] = [];
-  const leftKids: string[] = [];
+  if (allowBilateral && rootKids.length > 0) {
+    const rootCenterX = root.x + root.width / 2;
+    const existingLeft = rootKids.filter((kidId) => {
+      const k = nodeMap.get(kidId)!;
+      return k.x + k.width / 2 < rootCenterX - 36;
+    });
+    const existingRight = rootKids.filter((kidId) => {
+      const k = nodeMap.get(kidId)!;
+      return k.x + k.width / 2 >= rootCenterX - 36;
+    });
 
-  primaryKids.forEach((kidId, idx) => {
-    if (idx % 2 === 0) rightKids.push(kidId);
-    else leftKids.push(kidId);
-  });
+    let rightKids: string[] = [];
+    let leftKids: string[] = [];
 
-  const placeSide = (sideIds: string[], dir: 1 | -1) => {
-    if (sideIds.length === 0) return;
-    let totalSpan = 0;
-    for (let i = 0; i < sideIds.length; i++) {
-      totalSpan += getSpan(sideIds[i]);
-      if (i > 0) totalSpan += V_GAP * 1.25;
+    if (existingLeft.length > 0 && existingRight.length > 0) {
+      // Preserve user's explicit left/right hemisphere assignment
+      leftKids = existingLeft;
+      rightKids = existingRight;
+    } else if (existingLeft.length === rootKids.length) {
+      // All placed to the left -> keep flowing left cleanly
+      leftKids = existingLeft;
+    } else if (rootKids.length >= 4) {
+      // Symmetrical split only when there are >= 4 primary branches
+      const half = Math.ceil(rootKids.length / 2);
+      rightKids = rootKids.slice(0, half);
+      leftKids = rootKids.slice(half);
+    } else {
+      // Small 1..3 branch cluster: keep flowing cleanly left-to-right without splitting opposite
+      rightKids = rootKids;
     }
-    let cy = rootCenterY - totalSpan / 2;
-    for (const kidId of sideIds) {
-      const kidNode = nodeMap.get(kidId)!;
-      const span = getSpan(kidId);
-      const kx =
-        dir === 1
-          ? rootX + primaryRoot.width + H_GAP + 24
-          : rootX - kidNode.width - H_GAP - 24;
-      placeSubtree(kidId, kx, cy + span / 2, dir);
-      cy += span + V_GAP * 1.25;
-    }
+
+    const rootX = -root.width / 2;
+    rawPos.set(rootId, { x: Math.round(rootX), y: Math.round(-rootH / 2) });
+
+    const placeSide = (sideIds: string[], dir: 1 | -1) => {
+      if (sideIds.length === 0) return;
+      let totalSpan = 0;
+      for (let i = 0; i < sideIds.length; i++) {
+        totalSpan += getSpan(sideIds[i]);
+        if (i > 0) totalSpan += V_GAP * 1.15;
+      }
+      let cy = -totalSpan / 2;
+      for (const kidId of sideIds) {
+        const kidNode = nodeMap.get(kidId)!;
+        const span = getSpan(kidId);
+        const kx =
+          dir === 1
+            ? rootX + root.width + H_GAP + 12
+            : rootX - kidNode.width - H_GAP - 12;
+        placeSubtree(kidId, kx, cy + span / 2, dir);
+        cy += span + V_GAP * 1.15;
+      }
+    };
+
+    placeSide(rightKids, 1);
+    placeSide(leftKids, -1);
+  } else {
+    placeSubtree(rootId, 0, 0, 1);
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let origMinX = Infinity;
+  let origMinY = Infinity;
+  let origMaxX = -Infinity;
+  let origMaxY = -Infinity;
+
+  for (const [id, pos] of rawPos.entries()) {
+    const n = nodeMap.get(id)!;
+    const h = estimateNodeHeight(n);
+    minX = Math.min(minX, pos.x);
+    minY = Math.min(minY, pos.y);
+    maxX = Math.max(maxX, pos.x + n.width);
+    maxY = Math.max(maxY, pos.y + h);
+
+    origMinX = Math.min(origMinX, n.x);
+    origMinY = Math.min(origMinY, n.y);
+    origMaxX = Math.max(origMaxX, n.x + n.width);
+    origMaxY = Math.max(origMaxY, n.y + h);
+  }
+
+  const localPositions = new Map<string, { x: number; y: number }>();
+  for (const [id, pos] of rawPos.entries()) {
+    localPositions.set(id, {
+      x: Math.round(pos.x - minX),
+      y: Math.round(pos.y - minY),
+    });
+  }
+
+  return {
+    rootId,
+    origMinX,
+    origMinY,
+    origMaxX,
+    origMaxY,
+    width: Math.max(180, Math.round(maxX - minX)),
+    height: Math.max(88, Math.round(maxY - minY)),
+    localPositions,
   };
+}
 
-  placeSide(rightKids, 1);
-  placeSide(leftKids, -1);
+function packComponentsIntoGrid(
+  blocks: ComponentLayoutBlock[],
+  maxRowWidth: number | null,
+  origBox: { width: number; height: number } | null
+): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>();
+  if (blocks.length === 0) return positions;
 
-  // Place disconnected standalone roots cleanly below the primary map
-  if (roots.length > 1) {
-    let maxBottomY = primaryH / 2;
-    for (const [nid, pos] of positions.entries()) {
-      const h = estimateNodeHeight(nodeMap.get(nid)!);
-      maxBottomY = Math.max(maxBottomY, pos.y + h);
+  const H_GAP = 36;
+  const V_GAP = 32;
+
+  // Determine natural grid row budget
+  let effectiveMaxRowW: number;
+  if (maxRowWidth !== null) {
+    effectiveMaxRowW = maxRowWidth;
+  } else if (blocks.length <= 3 && origBox) {
+    // Respect whether user arranged a small set of nodes vertically vs horizontally
+    const sumWidths = blocks.reduce((acc, b) => acc + b.width, 0) + (blocks.length - 1) * H_GAP;
+    if (origBox.height > origBox.width * 1.2) {
+      effectiveMaxRowW = Math.max(...blocks.map((b) => b.width)); // 1 per row (vertical column)
+    } else {
+      effectiveMaxRowW = sumWidths + 10; // single clean horizontal row
     }
-    let extraY = maxBottomY + 90;
-    for (let i = 1; i < roots.length; i++) {
-      const rId = roots[i];
-      const rNode = nodeMap.get(rId)!;
-      const rSpan = getSpan(rId);
-      placeSubtree(rId, -rNode.width / 2, extraY + rSpan / 2, 1);
-      extraY += rSpan + 60;
+  } else {
+    const avgW = blocks.reduce((acc, b) => acc + b.width, 0) / blocks.length;
+    const cols = Math.max(1, Math.min(4, Math.ceil(Math.sqrt(blocks.length))));
+    effectiveMaxRowW = Math.round(cols * (avgW + H_GAP));
+  }
+
+  const rows: ComponentLayoutBlock[][] = [];
+  let currentRow: ComponentLayoutBlock[] = [];
+  let currentRowW = 0;
+
+  for (const block of blocks) {
+    const nextW =
+      currentRow.length === 0 ? block.width : currentRowW + H_GAP + block.width;
+    if (currentRow.length > 0 && nextW > effectiveMaxRowW) {
+      rows.push(currentRow);
+      currentRow = [block];
+      currentRowW = block.width;
+    } else {
+      currentRow.push(block);
+      currentRowW = nextW;
     }
+  }
+  if (currentRow.length > 0) rows.push(currentRow);
+
+  let cursorY = 0;
+  for (const row of rows) {
+    const rowMaxH = Math.max(...row.map((b) => b.height));
+    let cursorX = 0;
+    for (const block of row) {
+      // Vertically center shorter blocks within the row for visual harmony
+      const offsetY = Math.round((rowMaxH - block.height) / 2);
+      for (const [nid, lpos] of block.localPositions.entries()) {
+        positions.set(nid, {
+          x: Math.round(cursorX + lpos.x),
+          y: Math.round(cursorY + offsetY + lpos.y),
+        });
+      }
+      cursorX += block.width + H_GAP;
+    }
+    cursorY += rowMaxH + V_GAP;
   }
 
   return positions;
 }
 
-function layoutTreeDiagram(graph: HierarchyGraph): Map<string, { x: number; y: number }> {
+function layoutMindMapping(
+  graph: HierarchyGraph,
+  visibleNodes: CanvasNode[],
+  options: { allowBilateral?: boolean; maxRowWidth?: number | null; preserveAnchorCenter?: boolean } = {}
+): Map<string, { x: number; y: number }> {
+  const { roots } = graph;
+  if (roots.length === 0) return new Map();
+
+  const origBox = computeNodesBoundingBox(visibleNodes);
+  const allowBilateral =
+    options.allowBilateral !== undefined ? options.allowBilateral : roots.length === 1;
+
+  const blocks = roots.map((rId, idx) =>
+    layoutHorizontalComponentLocal(rId, graph, allowBilateral && idx === 0)
+  );
+
+  const positions = packComponentsIntoGrid(
+    blocks,
+    options.maxRowWidth ?? null,
+    origBox
+  );
+
+  if (options.preserveAnchorCenter !== false && origBox) {
+    shiftPositionsToAnchorCenter(
+      visibleNodes,
+      positions,
+      (origBox.minX + origBox.maxX) / 2,
+      (origBox.minY + origBox.maxY) / 2
+    );
+  }
+
+  return positions;
+}
+
+function layoutTreeDiagram(
+  graph: HierarchyGraph,
+  visibleNodes: CanvasNode[],
+  options: { preserveAnchorCenter?: boolean } = {}
+): Map<string, { x: number; y: number }> {
   const positions = new Map<string, { x: number; y: number }>();
   const { nodeMap, childrenMap, roots } = graph;
   if (roots.length === 0) return positions;
 
-  const H_GAP = 44;
-  const V_GAP = 86;
+  const origBox = computeNodesBoundingBox(visibleNodes);
+  const H_GAP = 40;
+  const V_GAP = 76;
 
   const widthCache = new Map<string, number>();
   const getSubtreeWidth = (id: string): number => {
@@ -304,7 +584,6 @@ function layoutTreeDiagram(graph: HierarchyGraph): Map<string, { x: number; y: n
     return total;
   };
 
-  // Compute max height per depth level so rows align cleanly
   const levelHeights = new Map<number, number>();
   const collectLevels = (id: string, depth: number) => {
     const node = nodeMap.get(id)!;
@@ -316,7 +595,7 @@ function layoutTreeDiagram(graph: HierarchyGraph): Map<string, { x: number; y: n
   for (const r of roots) collectLevels(r, 0);
 
   const levelY = new Map<number, number>();
-  let accY = -300;
+  let accY = 0;
   const maxDepth = Math.max(0, ...Array.from(levelHeights.keys()));
   for (let d = 0; d <= maxDepth; d++) {
     levelY.set(d, accY);
@@ -325,7 +604,7 @@ function layoutTreeDiagram(graph: HierarchyGraph): Map<string, { x: number; y: n
 
   const placeTree = (id: string, centerX: number, depth: number) => {
     const node = nodeMap.get(id)!;
-    const y = levelY.get(depth) ?? -300;
+    const y = levelY.get(depth) ?? 0;
     positions.set(id, {
       x: Math.round(centerX - node.width / 2),
       y: Math.round(y),
@@ -351,14 +630,23 @@ function layoutTreeDiagram(graph: HierarchyGraph): Map<string, { x: number; y: n
   let totalRootsW = 0;
   for (let i = 0; i < roots.length; i++) {
     totalRootsW += getSubtreeWidth(roots[i]);
-    if (i > 0) totalRootsW += H_GAP * 2;
+    if (i > 0) totalRootsW += H_GAP * 1.5;
   }
 
   let rx = -totalRootsW / 2;
   for (const rId of roots) {
     const rw = getSubtreeWidth(rId);
     placeTree(rId, rx + rw / 2, 0);
-    rx += rw + H_GAP * 2;
+    rx += rw + H_GAP * 1.5;
+  }
+
+  if (options.preserveAnchorCenter !== false && origBox) {
+    shiftPositionsToAnchorCenter(
+      visibleNodes,
+      positions,
+      (origBox.minX + origBox.maxX) / 2,
+      (origBox.minY + origBox.maxY) / 2
+    );
   }
 
   return positions;
@@ -398,7 +686,6 @@ function layoutFishbone(graph: HierarchyGraph): Map<string, { x: number; y: numb
 
     positions.set(catId, { x: Math.round(baseCatX), y: Math.round(catY) });
 
-    // Place sub-causes cleanly staggered along the angled rib toward the spine
     const subCauses = cat.collapsed ? [] : childrenMap.get(catId) ?? [];
     let subOffsetY = isTop ? catY + catH + 34 : catY - 34;
 
@@ -410,7 +697,6 @@ function layoutFishbone(graph: HierarchyGraph): Map<string, { x: number; y: numb
       positions.set(subId, { x: Math.round(subX), y: Math.round(sy) });
       subOffsetY = isTop ? sy + subH + 26 : sy - 26;
 
-      // Any deeper grandchildren step cleanly left
       const grandKids = sub.collapsed ? [] : childrenMap.get(subId) ?? [];
       grandKids.forEach((gkId, gIdx) => {
         const gk = nodeMap.get(gkId)!;
@@ -422,7 +708,6 @@ function layoutFishbone(graph: HierarchyGraph): Map<string, { x: number; y: numb
     });
   });
 
-  // Any extra disconnected nodes placed neatly below the fishbone
   if (roots.length > 1) {
     let extraX = -480;
     for (let i = 1; i < roots.length; i++) {
@@ -456,13 +741,11 @@ function layoutStarBursting(graph: HierarchyGraph): Map<string, { x: number; y: 
   spokes.forEach((spokeId, i) => {
     const spoke = nodeMap.get(spokeId)!;
     const spokeH = estimateNodeHeight(spoke);
-    // Start at -90 deg (top) and distribute clockwise
     const angle = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(1, count);
     const sx = Math.cos(angle) * radiusX - spoke.width / 2;
     const sy = Math.sin(angle) * radiusY - spokeH / 2;
     positions.set(spokeId, { x: Math.round(sx), y: Math.round(sy) });
 
-    // Fan out child questions radially beyond the spoke
     const subQuestions = spoke.collapsed ? [] : childrenMap.get(spokeId) ?? [];
     const subCount = subQuestions.length;
     subQuestions.forEach((subId, j) => {
@@ -479,7 +762,6 @@ function layoutStarBursting(graph: HierarchyGraph): Map<string, { x: number; y: 
     });
   });
 
-  // Disconnected roots placed below
   if (roots.length > 1) {
     let extraX = -400;
     for (let i = 1; i < roots.length; i++) {
@@ -505,7 +787,6 @@ function layoutLotusBlossom(graph: HierarchyGraph): Map<string, { x: number; y: 
     y: Math.round(-coreH / 2),
   });
 
-  // Classic 3x3 Lotus surrounding slots (NW, N, NE, W, E, SW, S, SE)
   const slots: { dx: number; dy: number; dirX: number; dirY: number }[] = [
     { dx: -370, dy: -260, dirX: -1, dirY: -1 },
     { dx: 0, dy: -280, dirX: 0, dirY: -1 },
@@ -546,7 +827,6 @@ function layoutLotusBlossom(graph: HierarchyGraph): Map<string, { x: number; y: 
       y: Math.round(centerY - themeH / 2),
     });
 
-    // Sub-petals expand outward cleanly in their sector
     const petals = theme.collapsed ? [] : childrenMap.get(themeId) ?? [];
     petals.forEach((petalId, pIdx) => {
       const petal = nodeMap.get(petalId)!;
@@ -576,40 +856,349 @@ function layoutLotusBlossom(graph: HierarchyGraph): Map<string, { x: number; y: 
   return positions;
 }
 
-export function organizeBoardByTemplate(
-  doc: BoardDocument,
-  targetTemplateId?: TemplateId
-): BoardDocument {
-  const activeTemplate = targetTemplateId ?? doc.templateId;
-  const graph = buildHierarchy(doc.nodes, doc.edges, activeTemplate);
+function layoutSubsetByTemplate(
+  subsetNodes: CanvasNode[],
+  subsetEdges: CanvasEdge[],
+  activeTemplate: TemplateId,
+  options: { insideFrame?: boolean; frameInnerWidth?: number } = {}
+): Map<string, { x: number; y: number }> {
+  if (subsetNodes.length === 0) return new Map();
 
-  let positions: Map<string, { x: number; y: number }>;
-  switch (activeTemplate) {
-    case 'fishbone':
-      positions = layoutFishbone(graph);
-      break;
-    case 'tree':
-      positions = layoutTreeDiagram(graph);
-      break;
-    case 'star-bursting':
-      positions = layoutStarBursting(graph);
-      break;
-    case 'lotus-blossom':
-      positions = layoutLotusBlossom(graph);
-      break;
-    case 'timeframe':
-      positions = computeTimeframeGrid(doc.nodes).nodePositions;
-      break;
-    case 'mind-mapping':
-    default:
-      positions = layoutMindMapping(graph);
-      break;
+  const { visibleNodes, hiddenByVisibleAncestor } = getVisibleNodesAndCollapsedMap(
+    subsetNodes,
+    subsetEdges,
+    activeTemplate
+  );
+  const sortMode = activeTemplate === 'tree' ? 'horizontal-kids' : 'vertical-kids';
+  const graph = buildHierarchy(visibleNodes, subsetEdges, activeTemplate, sortMode);
+
+  let visiblePositions: Map<string, { x: number; y: number }>;
+  if (options.insideFrame) {
+    if (activeTemplate === 'tree') {
+      visiblePositions = layoutTreeDiagram(graph, visibleNodes, {
+        preserveAnchorCenter: false,
+      });
+    } else {
+      visiblePositions = layoutMindMapping(graph, visibleNodes, {
+        allowBilateral: false,
+        maxRowWidth: Math.max(540, options.frameInnerWidth ?? 640),
+        preserveAnchorCenter: false,
+      });
+    }
+  } else {
+    switch (activeTemplate) {
+      case 'fishbone':
+        visiblePositions = layoutFishbone(graph);
+        break;
+      case 'tree':
+        visiblePositions = layoutTreeDiagram(graph, visibleNodes, {
+          preserveAnchorCenter: true,
+        });
+        break;
+      case 'star-bursting':
+        visiblePositions = layoutStarBursting(graph);
+        break;
+      case 'lotus-blossom':
+        visiblePositions = layoutLotusBlossom(graph);
+        break;
+      case 'timeframe':
+        visiblePositions = computeTimeframeGrid(visibleNodes).nodePositions;
+        break;
+      case 'mind-mapping':
+      default:
+        visiblePositions = layoutMindMapping(graph, visibleNodes, {
+          preserveAnchorCenter: true,
+        });
+        break;
+    }
   }
 
+  // Keep collapsed descendants aligned relative to their collapsed parent
+  const finalPositions = new Map(visiblePositions);
+  const visibleMap = new Map(visibleNodes.map((n) => [n.id, n]));
+  const fullMap = new Map(subsetNodes.map((n) => [n.id, n]));
+  for (const [parentId, hiddenIds] of hiddenByVisibleAncestor.entries()) {
+    const parentOrig = visibleMap.get(parentId);
+    const parentNext = visiblePositions.get(parentId);
+    if (!parentOrig || !parentNext) continue;
+    const dx = parentNext.x - parentOrig.x;
+    const dy = parentNext.y - parentOrig.y;
+    for (const hid of hiddenIds) {
+      const hNode = fullMap.get(hid);
+      if (hNode) {
+        finalPositions.set(hid, {
+          x: Math.round(hNode.x + dx),
+          y: Math.round(hNode.y + dy),
+        });
+      }
+    }
+  }
+
+  return finalPositions;
+}
+
+function rectsOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+  gap = 28
+): boolean {
+  return !(
+    a.x + a.width + gap <= b.x ||
+    b.x + b.width + gap <= a.x ||
+    a.y + a.height + gap <= b.y ||
+    b.y + b.height + gap <= a.y
+  );
+}
+
+export function organizeBoardByTemplate(
+  doc: BoardDocument,
+  targetTemplateId?: TemplateId,
+  onlyFrameId?: string
+): BoardDocument {
+  const activeTemplate = targetTemplateId ?? doc.templateId;
   const connectorStyle = getConnectorStyleForTemplate(activeTemplate);
+  const frames = (doc.frames ?? []).map((f) => ({ ...f }));
+
+  // No frames on board -> clean, non-scrambling template layout with anchor preservation
+  if (frames.length === 0) {
+    const positions = layoutSubsetByTemplate(doc.nodes, doc.edges, activeTemplate);
+    const nextNodes = doc.nodes.map((n) => {
+      const pos = positions.get(n.id);
+      return pos ? { ...n, x: pos.x, y: pos.y } : n;
+    });
+    const nextEdges = doc.edges.map((e) => ({
+      ...e,
+      style: connectorStyle,
+    }));
+    return {
+      ...doc,
+      templateId: activeTemplate,
+      nodes: nextNodes,
+      edges: nextEdges,
+      frames: [],
+      updatedAt: Date.now(),
+    };
+  }
+
+  // Assign each node to at most ONE smallest-area enclosing Frame (handles nested Frames cleanly)
+  const frameById = new Map<string, CanvasFrame>(frames.map((f) => [f.id, f]));
+  const directNodesByFrame = new Map<string, CanvasNode[]>();
+  for (const f of frames) directNodesByFrame.set(f.id, []);
+  const ungroupedNodes: CanvasNode[] = [];
+
+  for (const n of doc.nodes) {
+    const enclosing = frames.filter((f) => isNodeInsideFrame(n, f));
+    if (enclosing.length === 0) {
+      ungroupedNodes.push(n);
+    } else {
+      enclosing.sort((a, b) => a.width * a.height - b.width * b.height);
+      directNodesByFrame.get(enclosing[0].id)!.push(n);
+    }
+  }
+
+  // Determine Frame parent-child nesting (smallest enclosing frame of a frame's center)
+  const parentFrameOf = new Map<string, string>();
+  const childFramesByParent = new Map<string, string[]>();
+  for (const f of frames) childFramesByParent.set(f.id, []);
+
+  for (const child of frames) {
+    const cx = child.x + child.width / 2;
+    const cy = child.y + child.height / 2;
+    const candidates = frames.filter(
+      (p) =>
+        p.id !== child.id &&
+        cx >= p.x &&
+        cx <= p.x + p.width &&
+        cy >= p.y &&
+        cy <= p.y + p.height &&
+        p.width * p.height > child.width * child.height
+    );
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.width * a.height - b.width * b.height);
+      const pid = candidates[0].id;
+      parentFrameOf.set(child.id, pid);
+      childFramesByParent.get(pid)!.push(child.id);
+    }
+  }
+
+  const nodePositions = new Map<string, { x: number; y: number }>();
+  for (const n of doc.nodes) {
+    nodePositions.set(n.id, { x: n.x, y: n.y });
+  }
+
+  // Recursive helper to shift a frame AND all its nested frames/nodes rigidly
+  const shiftFrameSubtree = (fid: string, dx: number, dy: number) => {
+    if (dx === 0 && dy === 0) return;
+    const f = frameById.get(fid)!;
+    f.x += dx;
+    f.y += dy;
+    for (const n of directNodesByFrame.get(fid) ?? []) {
+      const p = nodePositions.get(n.id)!;
+      nodePositions.set(n.id, { x: p.x + dx, y: p.y + dy });
+    }
+    for (const childId of childFramesByParent.get(fid) ?? []) {
+      shiftFrameSubtree(childId, dx, dy);
+    }
+  };
+
+  // Bottom-up post-order traversal so child frames finish before parent frames
+  const postOrder: string[] = [];
+  const visitedFrames = new Set<string>();
+  const visitFrame = (fid: string) => {
+    if (visitedFrames.has(fid)) return;
+    visitedFrames.add(fid);
+    for (const childId of childFramesByParent.get(fid) ?? []) {
+      visitFrame(childId);
+    }
+    postOrder.push(fid);
+  };
+  for (const f of frames) visitFrame(f.id);
+
+  const FRAME_HEADER_H = 44;
+  const PAD_X = 28;
+  const PAD_TOP = 24;
+  const PAD_BOTTOM = 28;
+
+  const targetFrameIds = onlyFrameId ? new Set([onlyFrameId]) : null;
+
+  for (const fid of postOrder) {
+    if (targetFrameIds && !targetFrameIds.has(fid)) continue;
+
+    const frame = frameById.get(fid)!;
+    const directNodes = directNodesByFrame.get(fid) ?? [];
+    const childIds = childFramesByParent.get(fid) ?? [];
+
+    if (directNodes.length === 0 && childIds.length === 0) {
+      continue;
+    }
+
+    let contentMaxX = frame.x + PAD_X;
+    let contentMaxY = frame.y + FRAME_HEADER_H + PAD_TOP;
+
+    if (directNodes.length > 0) {
+      const directIdSet = new Set(directNodes.map((n) => n.id));
+      const directEdges = doc.edges.filter(
+        (e) => directIdSet.has(e.sourceId) && directIdSet.has(e.targetId)
+      );
+      const localPos = layoutSubsetByTemplate(directNodes, directEdges, activeTemplate, {
+        insideFrame: true,
+        frameInnerWidth: Math.max(540, frame.width - PAD_X * 2),
+      });
+
+      const localBox = computeNodesBoundingBox(directNodes, localPos);
+      if (localBox) {
+        const originX = frame.x + PAD_X - localBox.minX;
+        const originY = frame.y + FRAME_HEADER_H + PAD_TOP - localBox.minY;
+        for (const n of directNodes) {
+          const lp = localPos.get(n.id);
+          if (lp) {
+            const nx = Math.round(originX + lp.x);
+            const ny = Math.round(originY + lp.y);
+            nodePositions.set(n.id, { x: nx, y: ny });
+            contentMaxX = Math.max(contentMaxX, nx + (n.width || 248));
+            contentMaxY = Math.max(contentMaxY, ny + estimateNodeHeight(n));
+          }
+        }
+      }
+    }
+
+    // Ensure child frames inside this parent frame sit cleanly without overlapping directNodes
+    if (childIds.length > 0) {
+      const directRect =
+        directNodes.length > 0
+          ? {
+              x: frame.x + PAD_X,
+              y: frame.y + FRAME_HEADER_H + PAD_TOP,
+              width: Math.max(0, contentMaxX - (frame.x + PAD_X)),
+              height: Math.max(0, contentMaxY - (frame.y + FRAME_HEADER_H + PAD_TOP)),
+            }
+          : null;
+
+      let childCursorX = directRect ? directRect.x + directRect.width + 32 : frame.x + PAD_X;
+      const childTopY = frame.y + FRAME_HEADER_H + PAD_TOP;
+
+      for (const cid of childIds) {
+        const cf = frameById.get(cid)!;
+        const overlapsDirect =
+          directRect !== null &&
+          rectsOverlap(directRect, cf, 24);
+        const outOfParentLeftOrTop =
+          cf.x < frame.x + PAD_X || cf.y < childTopY;
+
+        if (overlapsDirect || outOfParentLeftOrTop) {
+          const targetX = overlapsDirect ? childCursorX : Math.max(cf.x, frame.x + PAD_X);
+          const targetY = overlapsDirect ? childTopY : Math.max(cf.y, childTopY);
+          shiftFrameSubtree(cid, Math.round(targetX - cf.x), Math.round(targetY - cf.y));
+          childCursorX = cf.x + cf.width + 28;
+        }
+        contentMaxX = Math.max(contentMaxX, cf.x + cf.width);
+        contentMaxY = Math.max(contentMaxY, cf.y + cf.height);
+      }
+    }
+
+    // Fit frame neatly around its tidied contents
+    frame.width = Math.max(300, Math.round(contentMaxX - frame.x + PAD_X));
+    frame.height = Math.max(220, Math.round(contentMaxY - frame.y + PAD_BOTTOM));
+  }
+
+  // If tidying the whole board, tidy ungrouped nodes cleanly without overlapping any Frame
+  if (!onlyFrameId && ungroupedNodes.length > 0) {
+    const ungroupedIdSet = new Set(ungroupedNodes.map((n) => n.id));
+    const ungroupedEdges = doc.edges.filter(
+      (e) => ungroupedIdSet.has(e.sourceId) && ungroupedIdSet.has(e.targetId)
+    );
+    const ungroupedOrigCenter = (() => {
+      const b = computeNodesBoundingBox(ungroupedNodes);
+      return b ? { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 } : { x: 0, y: 0 };
+    })();
+
+    const uPos = layoutSubsetByTemplate(ungroupedNodes, ungroupedEdges, activeTemplate);
+    for (const [nid, p] of uPos.entries()) {
+      nodePositions.set(nid, p);
+    }
+
+    // Avoid colliding with any top-level Frame
+    const topLevelFrames = frames.filter((f) => !parentFrameOf.has(f.id));
+    const uBox = computeNodesBoundingBox(ungroupedNodes, nodePositions);
+    if (uBox && topLevelFrames.length > 0) {
+      const uRect = {
+        x: uBox.minX,
+        y: uBox.minY,
+        width: uBox.width,
+        height: uBox.height,
+      };
+      const colliding = topLevelFrames.filter((f) => rectsOverlap(uRect, f, 48));
+      if (colliding.length > 0) {
+        const unionMinX = Math.min(...topLevelFrames.map((f) => f.x));
+        const unionMaxX = Math.max(...topLevelFrames.map((f) => f.x + f.width));
+        const unionMaxY = Math.max(...topLevelFrames.map((f) => f.y + f.height));
+        const unionCenterX = (unionMinX + unionMaxX) / 2;
+
+        let shiftX = 0;
+        let shiftY = 0;
+        if (ungroupedOrigCenter.x <= unionCenterX) {
+          shiftX = Math.round(unionMinX - 64 - uBox.maxX);
+        } else {
+          shiftX = Math.round(unionMaxX + 64 - uBox.minX);
+        }
+
+        // Verify shifted rect doesn't collide; fallback below all frames if needed
+        const shiftedRect = { ...uRect, x: uRect.x + shiftX, y: uRect.y + shiftY };
+        if (topLevelFrames.some((f) => rectsOverlap(shiftedRect, f, 40))) {
+          shiftX = 0;
+          shiftY = Math.round(unionMaxY + 64 - uBox.minY);
+        }
+
+        for (const n of ungroupedNodes) {
+          const p = nodePositions.get(n.id)!;
+          nodePositions.set(n.id, { x: p.x + shiftX, y: p.y + shiftY });
+        }
+      }
+    }
+  }
 
   const nextNodes = doc.nodes.map((n) => {
-    const pos = positions.get(n.id);
+    const pos = nodePositions.get(n.id);
     return pos ? { ...n, x: pos.x, y: pos.y } : n;
   });
 
@@ -623,6 +1212,7 @@ export function organizeBoardByTemplate(
     templateId: activeTemplate,
     nodes: nextNodes,
     edges: nextEdges,
+    frames,
     updatedAt: Date.now(),
   };
 }
