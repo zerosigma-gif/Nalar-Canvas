@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Copy, Check, Users, RefreshCw, X, KeyRound, Lock, Eye, EyeOff, Clock3, ShieldCheck, PlusCircle } from 'lucide-react';
 import {
   CollaboratorPresence,
+  DEFAULT_ROOM_LIFETIME_MINUTES,
   ROOM_LIFETIME_OPTIONS,
   RoomLifetimeInfo,
   RoomLifetimeMinutes,
@@ -23,6 +24,7 @@ interface CollaborationModalProps {
   roomKeyBase64: string | null;
   keyFingerprint: string | null;
   roomLifetime: RoomLifetimeInfo | null;
+  remainingSeconds?: number | null;
   peers: CollaboratorPresence[];
   onUpdateProfile: (name: string, color: string) => void;
   onJoinRoom: (nextRoomId: string) => void;
@@ -42,11 +44,11 @@ const USER_COLORS = [
   '#DB2777',
 ];
 
-function formatCountdown(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
+function formatCountdownSeconds(totalSec: number): string {
+  const safeSec = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(safeSec / 3600);
+  const mins = Math.floor((safeSec % 3600) / 60);
+  const secs = safeSec % 60;
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
@@ -61,6 +63,7 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
   roomKeyBase64,
   keyFingerprint,
   roomLifetime,
+  remainingSeconds,
   peers,
   onUpdateProfile,
   onJoinRoom,
@@ -69,12 +72,6 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
   onSetLifetime,
   onClose,
 }) => {
-  const [nowTick, setNowTick] = useState(() => Date.now());
-
-  useEffect(() => {
-    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, []);
   const [nameInput, setNameInput] = useState(userName);
   const [colorInput, setColorInput] = useState(userColor);
   const [roomInput, setRoomInput] = useState(roomId);
@@ -375,8 +372,8 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
           )}
         </form>
 
-        {/* Room Session Lifetime Selector (30m, 1h, 2h, 24h) */}
-        <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+        {/* Room Session Lifetime Selector (30m, 1h, 2h default) */}
+        <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
               <Clock3 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
@@ -394,32 +391,39 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                   <span>Terkunci · Hanya Admin</span>
                 </span>
               )}
-              {roomLifetime && (
-                <>
-                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                  <span
-                    className={`font-mono font-semibold tabular-nums ${
-                      roomLifetime.expiresAt - nowTick <= 60_000
-                        ? 'text-red-600 dark:text-red-400'
-                        : roomLifetime.expiresAt - nowTick <= 5 * 60_000
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  >
-                    Sisa {formatCountdown(roomLifetime.expiresAt - nowTick)}
-                  </span>
-                </>
-              )}
+              {roomLifetime && (() => {
+                const effectiveRemainingSec =
+                  typeof remainingSeconds === 'number'
+                    ? remainingSeconds
+                    : Math.ceil(Math.max(0, roomLifetime.expiresAt - Date.now()) / 1000);
+                return (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                    <span
+                      className={`font-mono font-semibold tabular-nums ${
+                        effectiveRemainingSec <= 60
+                          ? 'text-red-600 dark:text-red-400'
+                          : effectiveRemainingSec <= 300
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      Sisa {formatCountdownSeconds(effectiveRemainingSec)}
+                    </span>
+                  </>
+                );
+              })()}
             </div>
           </div>
 
           <div
-            className="grid grid-cols-4 gap-1.5"
+            className="grid grid-cols-3 gap-2"
             role="group"
             aria-label="Pengatur Waktu Masa Hidup Room"
           >
             {ROOM_LIFETIME_OPTIONS.map((opt) => {
-              const isSelected = roomLifetime?.lifetimeMinutes === opt.value;
+              const activeMinutes = roomLifetime?.lifetimeMinutes ?? DEFAULT_ROOM_LIFETIME_MINUTES;
+              const isSelected = activeMinutes === opt.value;
               const isLockedForGuest = !isOwner;
               return (
                 <button
@@ -433,10 +437,12 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                       ? 'Akses dibatasi: hanya Admin pembuat ruang yang dapat mengatur waktu'
                       : !wsConnected
                       ? 'Menunggu koneksi WebSocket tersambung'
-                      : `Atur atau perpanjang tenggat ke ${opt.label} dari sekarang (maks. 24 jam sejak ruang dibuat)`
+                      : `Atur tenggat pemakaian ke ${opt.label} dari sekarang${
+                          opt.isDefault ? ' (default)' : ''
+                        }`
                   }
                   onClick={() => handleSelectLifetime(opt.value)}
-                  className={`h-9 px-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                  className={`h-11 px-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap flex flex-col items-center justify-center gap-0.5 ${
                     isLockedForGuest
                       ? isSelected
                         ? 'border-slate-300 dark:border-slate-700 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-not-allowed'
@@ -446,8 +452,21 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                       : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-blue-400 dark:hover:border-blue-600'
                   } disabled:opacity-65`}
                 >
-                  {isLockedForGuest && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
-                  <span>{opt.label}</span>
+                  <span className="inline-flex items-center gap-1 leading-tight">
+                    {isLockedForGuest && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
+                    <span>{opt.label}</span>
+                  </span>
+                  {opt.isDefault && (
+                    <span
+                      className={`text-[9px] font-medium leading-none tracking-wide ${
+                        isSelected
+                          ? 'text-blue-100'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      Default
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -455,13 +474,13 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
 
           {isOwner ? (
             <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-              Kontrol penuh Admin aktif: klik durasi kapan saja (termasuk pilihan yang sedang aktif) untuk memperbarui tenggat dari waktu sekarang, maksimal 24 jam sejak ruang dibuat.
+              Kontrol penuh Admin aktif (default <strong>2 Jam</strong>): klik durasi kapan saja—termasuk pilihan yang sedang aktif—untuk mengatur ulang tenggat dari waktu sekarang.
             </p>
           ) : (
             <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 flex items-start gap-1.5 leading-relaxed">
               <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
-                Pembatasan akses kolaborator: tombol pengatur waktu dikunci. Hanya Admin pembuat ruang yang dapat mengatur atau memperpanjang masa hidup ruang.
+                Pembatasan akses kolaborator: tombol pengatur waktu dikunci. Hanya Admin pembuat ruang yang dapat mengatur atau memperbarui masa hidup ruang.
               </span>
             </p>
           )}
@@ -496,7 +515,7 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                 . Tepat saat tenggat habis (atau setelah 15 menit kosong tanpa peserta aktif), seluruh koneksi diputus &amp; room dihapus dari memori server.
               </>
             ) : (
-              'Pilih batas waktu pemakaian room. Saat tenggat berakhir, seluruh koneksi WebSocket diputus dan room dihapus dari memori server.'
+              'Default pemakaian room adalah 2 jam (dapat diubah ke 30 menit atau 1 jam). Saat tenggat berakhir, seluruh koneksi WebSocket diputus dan room dihapus dari memori server.'
             )}
           </p>
         </div>

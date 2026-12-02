@@ -23,6 +23,7 @@ import {
   CanvasNode,
   CollaboratorPresence,
   ConnectorStyle,
+  DEFAULT_ROOM_LIFETIME_MINUTES,
   EncryptedEnvelope,
   InteractionTool,
   MediaAttachment,
@@ -147,6 +148,21 @@ function isInvitePasswordMode(): boolean {
   return params.get('invite') === '1' && !getHashKey();
 }
 
+function normalizeRoomLifetime(raw: RoomLifetimeInfo): RoomLifetimeInfo {
+  const clientNow = Date.now();
+  const serverNow =
+    typeof raw.serverNow === 'number' && Number.isFinite(raw.serverNow)
+      ? raw.serverNow
+      : clientNow;
+  const remainingMs = Math.max(0, raw.expiresAt - serverNow);
+  const clockOffsetMs = serverNow - clientNow;
+  return {
+    lifetimeMinutes: raw.lifetimeMinutes,
+    createdAt: raw.createdAt - clockOffsetMs,
+    expiresAt: clientNow + remainingMs,
+  };
+}
+
 const DEFAULT_USER_COLORS = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#0891B2'];
 
 export default function App() {
@@ -244,7 +260,8 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [peers, setPeers] = useState<CollaboratorPresence[]>([]);
   const [roomLifetime, setRoomLifetime] = useState<RoomLifetimeInfo | null>(null);
-  const [sessionNowTick, setSessionNowTick] = useState(() => Date.now());
+  const preferredLifetimeRef = useRef<RoomLifetimeMinutes>(DEFAULT_ROOM_LIFETIME_MINUTES);
+  const [remainingSessionSeconds, setRemainingSessionSeconds] = useState<number | null>(null);
   const [sessionWarningBanner, setSessionWarningBanner] = useState<{
     remainingMinutes: number;
     expiresAt: number;
@@ -280,12 +297,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!roomLifetime || expiredRoomNotice) return;
-    setSessionNowTick(Date.now());
-    const timer = window.setInterval(() => {
-      setSessionNowTick(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
+    if (!roomLifetime || expiredRoomNotice) {
+      setRemainingSessionSeconds(null);
+      return;
+    }
+    const computeRemainingSec = () =>
+      Math.ceil(Math.max(0, roomLifetime.expiresAt - Date.now()) / 1000);
+
+    const syncNow = () => {
+      const nextSec = computeRemainingSec();
+      setRemainingSessionSeconds((prev) => (prev === nextSec ? prev : nextSec));
+    };
+
+    syncNow();
+    const timer = window.setInterval(syncNow, 200);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncNow();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [expiredRoomNotice, roomLifetime]);
 
   // Sync dark class on <html>
@@ -510,6 +545,7 @@ export default function App() {
               accessVerifier: verifier,
               isInvite: isLockedRef.current || isInvitePasswordMode(),
               passwordProtected: passwordProtectedRef.current,
+              lifetimeMinutes: isOwnerRef.current ? preferredLifetimeRef.current : undefined,
               authAttempt: false,
             })
           );
@@ -544,7 +580,9 @@ export default function App() {
               setPeers(msg.peers);
             }
             if (msg.lifetime) {
-              setRoomLifetime(msg.lifetime);
+              const normalized = normalizeRoomLifetime(msg.lifetime);
+              preferredLifetimeRef.current = normalized.lifetimeMinutes;
+              setRoomLifetime(normalized);
               setSessionWarningBanner(null);
             }
             if (msg.encrypted && msg.encryptedEnvelope) {
@@ -573,7 +611,7 @@ export default function App() {
             setInviteMetaFingerprint(msg.keyFingerprint ?? null);
             setInviteMetaPeerCount(Number(msg.peers) || 0);
             if (msg.lifetime) {
-              setRoomLifetime(msg.lifetime);
+              setRoomLifetime(normalizeRoomLifetime(msg.lifetime));
             }
             if (msg.lockedUntil && Number(msg.lockedUntil) > Date.now()) {
               setCooldownLockedUntil(Number(msg.lockedUntil));
@@ -641,34 +679,41 @@ export default function App() {
             );
           } else if (msg.type === 'room:lifetime-updated') {
             if (msg.lifetime) {
-              setRoomLifetime(msg.lifetime);
+              const normalized = normalizeRoomLifetime(msg.lifetime);
+              preferredLifetimeRef.current = normalized.lifetimeMinutes;
+              setRoomLifetime(normalized);
               setSessionWarningBanner(null);
               const optLabel =
-                ROOM_LIFETIME_OPTIONS.find((o) => o.value === msg.lifetime.lifetimeMinutes)
-                  ?.label ?? `${msg.lifetime.lifetimeMinutes} menit`;
-              const endClock = new Date(msg.lifetime.expiresAt).toLocaleTimeString('id-ID', {
+                ROOM_LIFETIME_OPTIONS.find((o) => o.value === normalized.lifetimeMinutes)
+                  ?.label ?? `${normalized.lifetimeMinutes} menit`;
+              const endClock = new Date(normalized.expiresAt).toLocaleTimeString('id-ID', {
                 hour: '2-digit',
                 minute: '2-digit',
               });
-              const cappedNote = msg.cappedAtMax
-                ? ' (dibatasi maksimal 24 jam sejak ruang dibuat)'
-                : '';
-              const statusText = `Batas waktu diatur ke ${optLabel} (berakhir pukul ${endClock})${cappedNote}.`;
+              const statusText = `Batas waktu diatur ke ${optLabel} (berakhir pukul ${endClock}).`;
               if (pendingLifetimeResolverRef.current) {
                 const resolve = pendingLifetimeResolverRef.current;
                 pendingLifetimeResolverRef.current = null;
                 resolve({ ok: true, message: statusText });
               }
               showToast(
-                `Batas masa hidup room diatur ke ${optLabel} oleh ${msg.updatedBy || 'Admin Ruang'} (berakhir pukul ${endClock})${cappedNote}.`,
+                `Batas masa hidup room diatur ke ${optLabel} oleh ${msg.updatedBy || 'Admin Ruang'} (berakhir pukul ${endClock}).`,
                 4200
               );
             }
           } else if (msg.type === 'room:warning') {
             const rem = Number(msg.remainingMinutes) || 1;
+            const serverNow =
+              typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow)
+                ? msg.serverNow
+                : Date.now();
+            const remainingMs =
+              typeof msg.expiresAt === 'number' && Number.isFinite(msg.expiresAt)
+                ? Math.max(0, msg.expiresAt - serverNow)
+                : rem * 60_000;
             setSessionWarningBanner({
               remainingMinutes: rem,
-              expiresAt: Number(msg.expiresAt) || Date.now() + rem * 60_000,
+              expiresAt: Date.now() + remainingMs,
             });
             showToast(
               `Peringatan: Room akan ditutup paksa & dihapus dalam ${rem} menit!`,
@@ -1787,6 +1832,7 @@ export default function App() {
     const session = await deriveSessionFromRawKey(freshB64, newRoomId);
 
     roomExpiredStopReconnectRef.current = false;
+    preferredLifetimeRef.current = DEFAULT_ROOM_LIFETIME_MINUTES;
     setExpiredRoomNotice(null);
     setSessionWarningBanner(null);
     setRoomLifetime(null);
@@ -1944,6 +1990,7 @@ export default function App() {
     }
 
     roomExpiredStopReconnectRef.current = false;
+    preferredLifetimeRef.current = DEFAULT_ROOM_LIFETIME_MINUTES;
     setExpiredRoomNotice(null);
     setSessionWarningBanner(null);
     setRoomLifetime(null);
@@ -2077,11 +2124,10 @@ export default function App() {
   );
 
   const { remainingSessionText, sessionUrgency } = useMemo(() => {
-    if (!roomLifetime || expiredRoomNotice) {
+    if (remainingSessionSeconds === null || !roomLifetime || expiredRoomNotice) {
       return { remainingSessionText: null, sessionUrgency: 'normal' as const };
     }
-    const remainingMs = Math.max(0, roomLifetime.expiresAt - sessionNowTick);
-    const totalSec = Math.floor(remainingMs / 1000);
+    const totalSec = Math.max(0, remainingSessionSeconds);
     const hrs = Math.floor(totalSec / 3600);
     const mins = Math.floor((totalSec % 3600) / 60);
     const secs = totalSec % 60;
@@ -2090,9 +2136,9 @@ export default function App() {
         ? `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
         : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     const urgency: 'normal' | 'warning' | 'critical' =
-      remainingMs <= 60_000 ? 'critical' : remainingMs <= 5 * 60_000 ? 'warning' : 'normal';
+      totalSec <= 60 ? 'critical' : totalSec <= 300 ? 'warning' : 'normal';
     return { remainingSessionText: formatted, sessionUrgency: urgency };
-  }, [expiredRoomNotice, roomLifetime, sessionNowTick]);
+  }, [expiredRoomNotice, remainingSessionSeconds, roomLifetime]);
 
   const expiredModal = expiredRoomNotice && (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
@@ -2517,6 +2563,7 @@ export default function App() {
           roomKeyBase64={roomKeyBase64}
           keyFingerprint={keyFingerprint}
           roomLifetime={roomLifetime}
+          remainingSeconds={remainingSessionSeconds}
           peers={peers}
           onUpdateProfile={handleUpdateProfile}
           onJoinRoom={handleJoinRoom}

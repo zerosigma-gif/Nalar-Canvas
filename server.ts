@@ -30,7 +30,6 @@ const MAX_NEW_ROOMS_PER_MINUTE_PER_IP = 6;
 const MAX_RATE_MAP_ENTRIES = 5000;
 const EMPTY_ROOM_IDLE_TTL_MS = 15 * 60_000;
 const EMPTY_UNINIT_ROOM_IDLE_TTL_MS = 3 * 60_000;
-const MAX_ROOM_LIFETIME_CAP_MS = 24 * 60 * 60_000;
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -429,8 +428,8 @@ interface RoomClient {
   isOwner: boolean;
 }
 
-type RoomLifetimeMinutes = 30 | 60 | 120 | 1440;
-const ALLOWED_LIFETIMES = new Set<RoomLifetimeMinutes>([30, 60, 120, 1440]);
+type RoomLifetimeMinutes = 30 | 60 | 120;
+const ALLOWED_LIFETIMES = new Set<RoomLifetimeMinutes>([30, 60, 120]);
 const DEFAULT_LIFETIME_MINUTES: RoomLifetimeMinutes = 120;
 
 function parseLifetimeMinutes(val: unknown): RoomLifetimeMinutes | null {
@@ -507,6 +506,7 @@ function getLifetimePayload(room: RoomState) {
     lifetimeMinutes: room.lifetimeMinutes,
     createdAt: room.createdAt,
     expiresAt: room.expiresAt,
+    serverNow: Date.now(),
   };
 }
 
@@ -631,6 +631,7 @@ const lifecycleSweepTimer = setInterval(() => {
           roomId: room.roomId,
           remainingMinutes: 1,
           expiresAt: room.expiresAt,
+          serverNow: now,
         });
       } else if (!room.warnedFiveMin && remainingMs <= 5 * 60_000) {
         room.warnedFiveMin = true;
@@ -639,6 +640,7 @@ const lifecycleSweepTimer = setInterval(() => {
           roomId: room.roomId,
           remainingMinutes: Math.max(1, Math.ceil(remainingMs / 60_000)),
           expiresAt: room.expiresAt,
+          serverNow: now,
         });
       }
     }
@@ -1249,23 +1251,11 @@ async function startServer() {
             sendJson(ws, {
               type: 'room:error',
               code: 'INVALID_LIFETIME',
-              error: 'Durasi sesi harus 30, 60, 120, atau 1440 menit.',
+              error: 'Durasi sesi harus 30, 60, atau 120 menit.',
             });
             return;
           }
-          const maxCapExpiresAt = room.createdAt + MAX_ROOM_LIFETIME_CAP_MS;
-          const requestedExpiresAt = now + nextMinutes * 60_000;
-          const nextExpiresAt = Math.min(maxCapExpiresAt, requestedExpiresAt);
-          const cappedAtMax = requestedExpiresAt > maxCapExpiresAt;
-          if (nextExpiresAt <= now) {
-            sendJson(ws, {
-              type: 'room:error',
-              code: 'LIFETIME_CAP_REACHED',
-              error: 'Batas maksimal durasi ruang (24 jam sejak dibuat) telah tercapai.',
-            });
-            return;
-          }
-
+          const nextExpiresAt = now + nextMinutes * 60_000;
           const remainingAfter = nextExpiresAt - now;
           room.lifetimeMinutes = nextMinutes;
           room.expiresAt = nextExpiresAt;
@@ -1279,7 +1269,6 @@ async function startServer() {
             type: 'room:lifetime-updated',
             lifetime: getLifetimePayload(room),
             updatedBy,
-            cappedAtMax,
           });
           return;
         }
