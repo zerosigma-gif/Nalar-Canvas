@@ -31,6 +31,7 @@ import {
   groupTimeframeNodesChronologically,
   TimeframeGrid,
 } from './timeframe';
+import { buildInlineTextRuns, InlineTextRun } from './richText';
 
 function sanitizeFileName(name: string): string {
   return (
@@ -114,12 +115,188 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+interface StyledCanvasSegment {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  width: number;
+}
+
+type StyledCanvasLine = StyledCanvasSegment[];
+
+function setCanvasRunFont(
+  ctx: CanvasRenderingContext2D,
+  bold: boolean,
+  italic: boolean,
+  fontSize: number,
+  fontFamily: string
+): void {
+  ctx.font = `${italic ? 'italic ' : ''}${bold ? '700' : '400'} ${fontSize}px "${fontFamily}", sans-serif`;
+}
+
+function splitRunsIntoParagraphLines(
+  runs: InlineTextRun[]
+): InlineTextRun[][] {
+  const paragraphs: InlineTextRun[][] = [[]];
+  for (const run of runs) {
+    const parts = run.text.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        paragraphs.push([]);
+      }
+      if (parts[i].length > 0) {
+        paragraphs[paragraphs.length - 1].push({
+          ...run,
+          text: parts[i],
+        });
+      }
+    }
+  }
+  return paragraphs;
+}
+
+function wrapStyledCanvasLines(
+  ctx: CanvasRenderingContext2D,
+  runs: InlineTextRun[],
+  maxWidth: number,
+  fontSize: number,
+  fontFamily: string
+): StyledCanvasLine[] {
+  if (runs.length === 0) return [];
+  const paragraphs = splitRunsIntoParagraphLines(runs);
+  const lines: StyledCanvasLine[] = [];
+
+  const pushSegmentToLine = (
+    line: StyledCanvasLine,
+    seg: StyledCanvasSegment
+  ) => {
+    const prev = line[line.length - 1];
+    if (
+      prev &&
+      prev.bold === seg.bold &&
+      prev.italic === seg.italic &&
+      prev.underline === seg.underline
+    ) {
+      prev.text += seg.text;
+      prev.width += seg.width;
+    } else {
+      line.push({ ...seg });
+    }
+  };
+
+  for (const paraRuns of paragraphs) {
+    if (paraRuns.length === 0) {
+      lines.push([]);
+      continue;
+    }
+
+    // Tokenize into whitespace and non-whitespace tokens preserving styling
+    const tokens: Array<{
+      text: string;
+      isSpace: boolean;
+      bold: boolean;
+      italic: boolean;
+      underline: boolean;
+      width: number;
+    }> = [];
+
+    for (const run of paraRuns) {
+      setCanvasRunFont(ctx, run.bold, run.italic, fontSize, fontFamily);
+      const rawTokens = run.text.match(/\S+|\s+/g) ?? [];
+      for (const tok of rawTokens) {
+        tokens.push({
+          text: tok,
+          isSpace: /^\s+$/.test(tok),
+          bold: run.bold,
+          italic: run.italic,
+          underline: run.underline,
+          width: ctx.measureText(tok).width,
+        });
+      }
+    }
+
+    let currentLine: StyledCanvasLine = [];
+    let currentWidth = 0;
+
+    for (const tok of tokens) {
+      if (tok.isSpace) {
+        if (currentLine.length === 0) continue;
+        if (currentWidth + tok.width <= maxWidth) {
+          pushSegmentToLine(currentLine, tok);
+          currentWidth += tok.width;
+        }
+        continue;
+      }
+
+      if (currentWidth + tok.width <= maxWidth || currentLine.length === 0) {
+        pushSegmentToLine(currentLine, tok);
+        currentWidth += tok.width;
+      } else {
+        // Trim trailing whitespace segment before breaking
+        while (
+          currentLine.length > 0 &&
+          /^\s+$/.test(currentLine[currentLine.length - 1].text)
+        ) {
+          currentLine.pop();
+        }
+        lines.push(currentLine);
+        currentLine = [
+          {
+            text: tok.text,
+            bold: tok.bold,
+            italic: tok.italic,
+            underline: tok.underline,
+            width: tok.width,
+          },
+        ];
+        currentWidth = tok.width;
+      }
+    }
+
+    while (
+      currentLine.length > 0 &&
+      /^\s+$/.test(currentLine[currentLine.length - 1].text)
+    ) {
+      currentLine.pop();
+    }
+    if (currentLine.length > 0 || lines.length === 0) {
+      lines.push(currentLine);
+    }
+  }
+
+  return lines;
+}
+
+function buildPrefixedTitleRuns(
+  prefix: string,
+  node: CanvasNode
+): InlineTextRun[] {
+  const titleRuns = buildInlineTextRuns(
+    node.title,
+    node.style,
+    node.titleSpans
+  );
+  if (!prefix) return titleRuns;
+  return [
+    {
+      text: prefix,
+      start: 0,
+      end: 0,
+      bold: Boolean(node.style.bold),
+      italic: Boolean(node.style.italic),
+      underline: Boolean(node.style.underline),
+    },
+    ...titleRuns,
+  ];
+}
+
 interface NodeLayoutBox {
   node: CanvasNode;
   w: number;
   h: number;
-  titleLines: string[];
-  bodyLines: string[];
+  titleLines: StyledCanvasLine[];
+  bodyLines: StyledCanvasLine[];
   tagLines: string[];
   imgEl: HTMLImageElement | null;
 }
@@ -163,11 +340,22 @@ export async function renderBoardToCanvas(
     const bodySize = Math.max(10, bStyle.fontSize || 13);
 
     const prefix = node.symbols.length > 0 ? `${node.symbols.join(' ')} ` : '';
-    mctx.font = `${node.style.italic ? 'italic ' : ''}${node.style.bold ? '700' : '400'} ${titleSize}px "${fontFamily}", sans-serif`;
-    const titleLines = wrapTextLines(mctx, `${prefix}${node.title}`, innerW);
+    const titleRuns = buildPrefixedTitleRuns(prefix, node);
+    const titleLines = wrapStyledCanvasLines(
+      mctx,
+      titleRuns,
+      innerW,
+      titleSize,
+      fontFamily
+    );
 
-    mctx.font = `${bStyle.italic ? 'italic ' : ''}${bStyle.bold ? '700' : '400'} ${bodySize}px "${bodyFontFamily}", sans-serif`;
-    const bodyLines = node.body ? wrapTextLines(mctx, node.body, innerW) : [];
+    const bodyRuns = node.body
+      ? buildInlineTextRuns(node.body, bStyle, node.bodySpans)
+      : [];
+    const bodyLines =
+      bodyRuns.length > 0
+        ? wrapStyledCanvasLines(mctx, bodyRuns, innerW, bodySize, bodyFontFamily)
+        : [];
 
     mctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
     const tagSummary =
@@ -178,7 +366,7 @@ export async function renderBoardToCanvas(
     const attrs = node.customAttributes ?? [];
 
     let h = 16; // top padding
-    h += titleLines.length * (titleSize * 1.35);
+    h += Math.max(1, titleLines.length) * (titleSize * 1.35);
     if (bodyLines.length > 0) {
       h += 6 + bodyLines.length * (bodySize * 1.45);
     }
@@ -819,19 +1007,22 @@ export async function renderBoardToCanvas(
     // Title
     const titleAlign = node.style.align || 'left';
     ctx.fillStyle = textColor;
-    ctx.font = `${node.style.italic ? 'italic ' : ''}${node.style.bold ? '700' : '400'} ${titleSize}px "${fontFamily}", sans-serif`;
-    for (const line of titleLines) {
+    for (const lineSegments of titleLines) {
       cursorY += titleSize * 1.1;
-      const lw = ctx.measureText(line).width;
-      const lineX =
+      const lw = lineSegments.reduce((acc, s) => acc + s.width, 0);
+      let segX =
         titleAlign === 'center'
           ? x + w / 2 - lw / 2
           : titleAlign === 'right'
           ? x + w - 16 - lw
           : x + 16;
-      ctx.fillText(line, lineX, cursorY);
-      if (node.style.underline) {
-        ctx.fillRect(lineX, cursorY + 2, lw, 1.2);
+      for (const seg of lineSegments) {
+        setCanvasRunFont(ctx, seg.bold, seg.italic, titleSize, fontFamily);
+        ctx.fillText(seg.text, segX, cursorY);
+        if (seg.underline && seg.width > 0) {
+          ctx.fillRect(segX, cursorY + 2, seg.width, 1.2);
+        }
+        segX += seg.width;
       }
       cursorY += titleSize * 0.25;
     }
@@ -841,19 +1032,22 @@ export async function renderBoardToCanvas(
       const bodyAlign = bStyle.align || 'left';
       cursorY += 6;
       ctx.fillStyle = bodyTextColor;
-      ctx.font = `${bStyle.italic ? 'italic ' : ''}${bStyle.bold ? '700' : '400'} ${bodySize}px "${bodyFontFamily}", sans-serif`;
-      for (const line of bodyLines) {
+      for (const lineSegments of bodyLines) {
         cursorY += bodySize * 1.15;
-        const lw = ctx.measureText(line).width;
-        const lineX =
+        const lw = lineSegments.reduce((acc, s) => acc + s.width, 0);
+        let segX =
           bodyAlign === 'center'
             ? x + w / 2 - lw / 2
             : bodyAlign === 'right'
             ? x + w - 16 - lw
             : x + 16;
-        ctx.fillText(line, lineX, cursorY);
-        if (bStyle.underline) {
-          ctx.fillRect(lineX, cursorY + 2, lw, 1.1);
+        for (const seg of lineSegments) {
+          setCanvasRunFont(ctx, seg.bold, seg.italic, bodySize, bodyFontFamily);
+          ctx.fillText(seg.text, segX, cursorY);
+          if (seg.underline && seg.width > 0) {
+            ctx.fillRect(segX, cursorY + 2, seg.width, 1.1);
+          }
+          segX += seg.width;
         }
         cursorY += bodySize * 0.3;
       }
@@ -1008,25 +1202,132 @@ export async function exportAsPdf(doc: BoardDocument, darkMode: boolean): Promis
     }
   };
 
+  const renderPdfStyledRuns = (
+    runs: InlineTextRun[],
+    startX: number,
+    maxWidth: number,
+    fontSize: number,
+    lineHeight: number,
+    colorRgb: [number, number, number]
+  ) => {
+    pdf.setFontSize(fontSize);
+    pdf.setTextColor(colorRgb[0], colorRgb[1], colorRgb[2]);
+    pdf.setDrawColor(colorRgb[0], colorRgb[1], colorRgb[2]);
+    const getFontStyle = (bold: boolean, italic: boolean) =>
+      bold && italic ? 'bolditalic' : bold ? 'bold' : italic ? 'italic' : 'normal';
+
+    const paragraphs = splitRunsIntoParagraphLines(runs);
+    const wrappedLines: Array<
+      Array<{ text: string; bold: boolean; italic: boolean; underline: boolean; width: number }>
+    > = [];
+
+    for (const paraRuns of paragraphs) {
+      if (paraRuns.length === 0) {
+        wrappedLines.push([]);
+        continue;
+      }
+      const tokens: Array<{
+        text: string;
+        isSpace: boolean;
+        bold: boolean;
+        italic: boolean;
+        underline: boolean;
+        width: number;
+      }> = [];
+      for (const r of paraRuns) {
+        pdf.setFont('helvetica', getFontStyle(r.bold, r.italic));
+        const rawTokens = r.text.match(/\S+|\s+/g) ?? [];
+        for (const tok of rawTokens) {
+          tokens.push({
+            text: tok,
+            isSpace: /^\s+$/.test(tok),
+            bold: r.bold,
+            italic: r.italic,
+            underline: r.underline,
+            width: pdf.getTextWidth(tok),
+          });
+        }
+      }
+
+      let curLine: Array<{
+        text: string;
+        bold: boolean;
+        italic: boolean;
+        underline: boolean;
+        width: number;
+      }> = [];
+      let curW = 0;
+
+      for (const tok of tokens) {
+        if (tok.isSpace) {
+          if (curLine.length === 0) continue;
+          if (curW + tok.width <= maxWidth) {
+            curLine.push(tok);
+            curW += tok.width;
+          }
+          continue;
+        }
+        if (curW + tok.width <= maxWidth || curLine.length === 0) {
+          curLine.push(tok);
+          curW += tok.width;
+        } else {
+          while (curLine.length > 0 && /^\s+$/.test(curLine[curLine.length - 1].text)) {
+            curLine.pop();
+          }
+          wrappedLines.push(curLine);
+          curLine = [tok];
+          curW = tok.width;
+        }
+      }
+      while (curLine.length > 0 && /^\s+$/.test(curLine[curLine.length - 1].text)) {
+        curLine.pop();
+      }
+      wrappedLines.push(curLine);
+    }
+
+    for (const line of wrappedLines) {
+      ensurePdfSpace(lineHeight + 4);
+      let cx = startX;
+      for (const seg of line) {
+        pdf.setFont('helvetica', getFontStyle(seg.bold, seg.italic));
+        pdf.text(seg.text, cx, py);
+        if (seg.underline && seg.width > 0) {
+          pdf.setLineWidth(0.6);
+          pdf.line(cx, py + 1.5, cx + seg.width, py + 1.5);
+        }
+        cx += seg.width;
+      }
+      py += lineHeight;
+    }
+  };
+
   const renderPdfNodeBlock = (node: CanvasNode, timePrefix?: string, indentX = 40) => {
     ensurePdfSpace(42);
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(11);
-    pdf.setTextColor(15, 23, 42);
     const sym = node.symbols.length ? `${node.symbols.join(' ')} ` : '';
-    const heading = timePrefix ? `[${timePrefix}] ${sym}${node.title}` : `${sym}${node.title}`;
-    const wrappedTitle = pdf.splitTextToSize(heading, 555 - indentX);
-    pdf.text(wrappedTitle, indentX, py);
-    py += wrappedTitle.length * 14 + 2;
+    const prefix = timePrefix ? `[${timePrefix}] ${sym}` : sym;
+    const hasTitleSpans = Boolean(node.titleSpans && node.titleSpans.length > 0);
+    const titleBaseStyle = hasTitleSpans
+      ? node.style
+      : { ...node.style, bold: node.style.bold ?? true };
+    const titleRuns = buildInlineTextRuns(node.title, titleBaseStyle, node.titleSpans);
+    if (prefix) {
+      titleRuns.unshift({
+        text: prefix,
+        start: 0,
+        end: 0,
+        bold: true,
+        italic: Boolean(titleBaseStyle.italic),
+        underline: Boolean(titleBaseStyle.underline),
+      });
+    }
+    renderPdfStyledRuns(titleRuns, indentX, 555 - indentX, 11, 14, [15, 23, 42]);
+    py += 2;
 
     if (node.body) {
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(10);
-      pdf.setTextColor(51, 65, 85);
-      const wrapped = pdf.splitTextToSize(node.body, 545 - indentX);
-      ensurePdfSpace(wrapped.length * 13 + 6);
-      pdf.text(wrapped, indentX + 8, py);
-      py += wrapped.length * 13 + 4;
+      const bStyle = resolveBodyStyle(node);
+      const bodyRuns = buildInlineTextRuns(node.body, bStyle, node.bodySpans);
+      renderPdfStyledRuns(bodyRuns, indentX + 8, 545 - indentX, 10, 13, [51, 65, 85]);
+      py += 4;
     }
     if ((node.tags?.length ?? 0) > 0) {
       ensurePdfSpace(16);
@@ -1177,6 +1478,33 @@ export async function exportAsDocx(doc: BoardDocument): Promise<void> {
     }),
   ];
 
+  const buildDocxTextRuns = (
+    runs: InlineTextRun[],
+    font: string,
+    size: number,
+    color: string
+  ): TextRun[] => {
+    const out: TextRun[] = [];
+    for (const run of runs) {
+      const parts = run.text.split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        out.push(
+          new TextRun({
+            text: parts[i],
+            font,
+            size,
+            bold: run.bold,
+            italics: run.italic,
+            underline: run.underline ? {} : undefined,
+            color,
+            break: i > 0 ? 1 : undefined,
+          })
+        );
+      }
+    }
+    return out;
+  };
+
   for (const node of doc.nodes) {
     const symbolPrefix = node.symbols.length ? `${node.symbols.join(' ')} ` : '';
     const hexColor = (node.style.color || '#0F172A').replace('#', '');
@@ -1186,22 +1514,18 @@ export async function exportAsDocx(doc: BoardDocument): Promise<void> {
         : node.style.align === 'right'
         ? AlignmentType.RIGHT
         : AlignmentType.LEFT;
+    const titleRuns = buildPrefixedTitleRuns(symbolPrefix, node);
     children.push(
       new Paragraph({
         heading: node.parentId ? HeadingLevel.HEADING_2 : HeadingLevel.HEADING_1,
         alignment: titleAlignment,
         spacing: { before: 200, after: 80 },
-        children: [
-          new TextRun({
-            text: `${symbolPrefix}${node.title}`,
-            font: node.style.fontFamily || 'Plus Jakarta Sans',
-            size: Math.max(20, (node.style.fontSize || 15) * 2),
-            bold: node.style.bold,
-            italics: node.style.italic,
-            underline: node.style.underline ? {} : undefined,
-            color: hexColor === 'FFFFFF' ? '0F172A' : hexColor,
-          }),
-        ],
+        children: buildDocxTextRuns(
+          titleRuns,
+          node.style.fontFamily || 'Plus Jakarta Sans',
+          Math.max(20, (node.style.fontSize || 15) * 2),
+          hexColor === 'FFFFFF' ? '0F172A' : hexColor
+        ),
       })
     );
 
@@ -1214,21 +1538,17 @@ export async function exportAsDocx(doc: BoardDocument): Promise<void> {
           : bStyle.align === 'right'
           ? AlignmentType.RIGHT
           : AlignmentType.LEFT;
+      const bodyRuns = buildInlineTextRuns(node.body, bStyle, node.bodySpans);
       children.push(
         new Paragraph({
           alignment: bodyAlignment,
           spacing: { after: 100 },
-          children: [
-            new TextRun({
-              text: node.body,
-              font: bStyle.fontFamily || 'Plus Jakarta Sans',
-              size: Math.max(18, (bStyle.fontSize || 13) * 2),
-              bold: bStyle.bold,
-              italics: bStyle.italic,
-              underline: bStyle.underline ? {} : undefined,
-              color: bodyHexColor === 'FFFFFF' ? '334155' : bodyHexColor,
-            }),
-          ],
+          children: buildDocxTextRuns(
+            bodyRuns,
+            bStyle.fontFamily || 'Plus Jakarta Sans',
+            Math.max(18, (bStyle.fontSize || 13) * 2),
+            bodyHexColor === 'FFFFFF' ? '334155' : bodyHexColor
+          ),
         })
       );
     }
@@ -1410,44 +1730,78 @@ export async function exportAsPptx(doc: BoardDocument, darkMode: boolean): Promi
     sizing: { type: 'contain', w: 12.1, h: 5.7 },
   });
 
+  const buildPptxTextProps = (
+    runs: InlineTextRun[],
+    fontSize: number,
+    fontFace: string,
+    color: string
+  ): PptxGenJS.TextProps[] => {
+    const items: PptxGenJS.TextProps[] = [];
+    for (const run of runs) {
+      const parts = run.text.split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        const hasLineBreakAfter = i < parts.length - 1;
+        items.push({
+          text: parts[i],
+          options: {
+            fontSize,
+            fontFace,
+            color,
+            bold: run.bold,
+            italic: run.italic,
+            underline: run.underline ? { style: 'sng' } : undefined,
+            breakLine: hasLineBreakAfter,
+          },
+        });
+      }
+    }
+    return items;
+  };
+
   // Subsequent slides per node (grouped cleanly)
   for (const node of doc.nodes) {
     const slide = pptx.addSlide();
     slide.background = { color: 'FFFFFF' };
     const sym = node.symbols.length ? `${node.symbols.join(' ')} ` : '';
     const textColor = (node.style.color || '#0F172A').replace('#', '');
+    const titleRuns = buildPrefixedTitleRuns(sym, node);
 
-    slide.addText(`${sym}${node.title}`, {
-      x: 0.7,
-      y: 0.5,
-      w: 11.9,
-      h: 0.7,
-      fontSize: Math.max(18, (node.style.fontSize || 15) + 6),
-      bold: node.style.bold,
-      italic: node.style.italic,
-      underline: node.style.underline ? { style: 'sng' } : undefined,
-      align: node.style.align || 'left',
-      color: textColor === 'FFFFFF' ? '0F172A' : textColor,
-      fontFace: node.style.fontFamily || 'Plus Jakarta Sans',
-    });
+    slide.addText(
+      buildPptxTextProps(
+        titleRuns,
+        Math.max(18, (node.style.fontSize || 15) + 6),
+        node.style.fontFamily || 'Plus Jakarta Sans',
+        textColor === 'FFFFFF' ? '0F172A' : textColor
+      ),
+      {
+        x: 0.7,
+        y: 0.5,
+        w: 11.9,
+        h: 0.7,
+        align: node.style.align || 'left',
+      }
+    );
 
     if (node.body) {
       const bStyle = resolveBodyStyle(node);
       const bodyColor = (bStyle.color || '#334155').replace('#', '');
-      slide.addText(node.body, {
-        x: 0.7,
-        y: 1.35,
-        w: node.media?.url ? 6.5 : 11.9,
-        h: 1.6,
-        fontSize: Math.max(12, bStyle.fontSize || 13),
-        bold: bStyle.bold,
-        italic: bStyle.italic,
-        underline: bStyle.underline ? { style: 'sng' } : undefined,
-        align: bStyle.align || 'left',
-        fontFace: bStyle.fontFamily || 'Plus Jakarta Sans',
-        color: bodyColor === 'FFFFFF' ? '334155' : bodyColor,
-        valign: 'top',
-      });
+      const bodyRuns = buildInlineTextRuns(node.body, bStyle, node.bodySpans);
+      slide.addText(
+        buildPptxTextProps(
+          bodyRuns,
+          Math.max(12, bStyle.fontSize || 13),
+          bStyle.fontFamily || 'Plus Jakarta Sans',
+          bodyColor === 'FFFFFF' ? '334155' : bodyColor
+        ),
+        {
+          x: 0.7,
+          y: 1.35,
+          w: node.media?.url ? 6.5 : 11.9,
+          h: 1.6,
+          align: bStyle.align || 'left',
+          valign: 'top',
+        }
+      );
     }
 
     if ((node.tags?.length ?? 0) > 0 || (node.customAttributes?.length ?? 0) > 0) {
@@ -1524,20 +1878,36 @@ function escapeMarkdownTableCell(val: string): string {
   return val.replace(/\|/g, '\\|').replace(/\r?\n+/g, ' ').trim();
 }
 
+function formatInlineRunsAsMarkdown(runs: InlineTextRun[]): string {
+  const lineRuns = splitRunsIntoParagraphLines(runs);
+  return lineRuns
+    .map((segs) => {
+      if (segs.length === 0) return '';
+      return segs
+        .map((seg) => {
+          if (!seg.text) return '';
+          if (!seg.bold && !seg.italic && !seg.underline) return seg.text;
+          const match = seg.text.match(/^(\s*)([\s\S]*?)(\s*)$/);
+          const lead = match?.[1] ?? '';
+          const core = match?.[2] ?? seg.text;
+          const trail = match?.[3] ?? '';
+          if (!core) return seg.text;
+          let out = core;
+          if (seg.bold) out = `**${out}**`;
+          if (seg.italic) out = `*${out}*`;
+          if (seg.underline) out = `<u>${out}</u>`;
+          return `${lead}${out}${trail}`;
+        })
+        .join('');
+    })
+    .join('\n');
+}
+
 function formatMarkdownNodeDetails(node: CanvasNode, lines: string[]): void {
   if (node.body) {
     const bStyle = resolveBodyStyle(node);
-    const formattedBody = node.body
-      .split('\n')
-      .map((line) => {
-        if (!line.trim()) return line;
-        let out = line;
-        if (bStyle.bold) out = `**${out}**`;
-        if (bStyle.italic) out = `*${out}*`;
-        if (bStyle.underline) out = `<u>${out}</u>`;
-        return out;
-      })
-      .join('\n');
+    const bodyRuns = buildInlineTextRuns(node.body, bStyle, node.bodySpans);
+    const formattedBody = formatInlineRunsAsMarkdown(bodyRuns);
     lines.push('');
     lines.push(formattedBody);
   }
@@ -1580,11 +1950,8 @@ function formatMarkdownNodeDetails(node: CanvasNode, lines: string[]): void {
 
 function formatMarkdownStyledTitle(node: CanvasNode): string {
   const sym = node.symbols.length ? `${node.symbols.join(' ')} ` : '';
-  let formattedTitle = `${sym}${node.title}`;
-  if (node.style.bold) formattedTitle = `**${formattedTitle}**`;
-  if (node.style.italic) formattedTitle = `*${formattedTitle}*`;
-  if (node.style.underline) formattedTitle = `<u>${formattedTitle}</u>`;
-  return formattedTitle;
+  const titleRuns = buildInlineTextRuns(node.title, node.style, node.titleSpans);
+  return `${sym}${formatInlineRunsAsMarkdown(titleRuns)}`;
 }
 
 export function buildMarkdownContent(doc: BoardDocument): string {

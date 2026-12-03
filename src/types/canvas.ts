@@ -29,6 +29,14 @@ export interface NodeTextStyle {
   align?: 'left' | 'center' | 'right';
 }
 
+export interface InlineTextSpan {
+  start: number;
+  end: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+}
+
 export type ColumnFormat =
   | 'text'
   | 'number'
@@ -87,6 +95,8 @@ export interface CanvasNode {
   width: number;
   title: string;
   body: string;
+  titleSpans?: InlineTextSpan[];
+  bodySpans?: InlineTextSpan[];
   symbols: string[];
   tags?: string[];
   customAttributes?: CustomNodeAttribute[];

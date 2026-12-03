@@ -16,7 +16,14 @@ import {
   NodeTextTarget,
 } from '../types/canvas';
 import { isDarkHexColor, resolveBodyStyle } from '../utils/templates';
+import {
+  ActiveTextSelection,
+  InlineStyleAttr,
+  clearFormatPropFromSpans,
+  toggleFormatInRange,
+} from '../utils/richText';
 import { DynamicTableEditor } from './DynamicTableEditor';
+import { RichTextEditable, RichTextRunsView } from './RichNodeText';
 
 interface CanvasNodeCardProps {
   node: CanvasNode;
@@ -29,6 +36,7 @@ interface CanvasNodeCardProps {
   remoteSelectors: CollaboratorPresence[];
   onSelect: (nodeId: string, multi?: boolean) => void;
   onFocusTextTarget?: (nodeId: string, target: NodeTextTarget) => void;
+  onTextSelectionChange?: (selection: ActiveTextSelection | null) => void;
   onStartDrag: (e: React.PointerEvent, nodeId: string) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => void;
   onSpawnChild: (parentId: string) => void;
@@ -89,6 +97,7 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   remoteSelectors,
   onSelect,
   onFocusTextTarget,
+  onTextSelectionChange,
   onStartDrag,
   onUpdateNode,
   onSpawnChild,
@@ -97,11 +106,10 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   onMeasureHeight,
 }) => {
   const [editing, setEditing] = useState(false);
+  const [editFocusTarget, setEditFocusTarget] = useState<NodeTextTarget>('title');
   const [imgFailed, setImgFailed] = useState(false);
   const [branchBtnHovered, setBranchBtnHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  const titleInputRef = useRef<HTMLTextAreaElement>(null);
-  const bodyInputRef = useRef<HTMLTextAreaElement>(null);
   const pendingEditTargetRef = useRef<NodeTextTarget>('title');
 
   useLayoutEffect(() => {
@@ -125,31 +133,87 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   useEffect(() => {
     if (!isSelected && editing) {
       setEditing(false);
+      onTextSelectionChange?.(null);
     }
-  }, [isSelected, editing]);
+  }, [isSelected, editing, onTextSelectionChange]);
 
   useEffect(() => {
-    if (editing) {
-      if (pendingEditTargetRef.current === 'body' && bodyInputRef.current) {
-        bodyInputRef.current.focus();
-      } else {
-        titleInputRef.current?.focus();
-      }
+    if (!editing) {
+      onTextSelectionChange?.(null);
+    } else {
+      setEditFocusTarget(pendingEditTargetRef.current);
     }
-  }, [editing]);
-
-  useEffect(() => {
-    if (!editing || !titleInputRef.current) return;
-    const el = titleInputRef.current;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-  }, [editing, node.title, node.style.fontSize, node.style.fontFamily, node.width]);
+  }, [editing, onTextSelectionChange]);
 
   const resolvedBg = node.surfaceColor || '#FFFFFF';
   const isDarkCard = isDarkHexColor(resolvedBg);
   const resolvedTextColor = node.style.color || '#0F172A';
   const bodyStyle = resolveBodyStyle(node);
   const resolvedBodyColor = bodyStyle.color || '#475569';
+
+  const handleToggleTargetInline = (
+    target: NodeTextTarget,
+    attr: InlineStyleAttr,
+    start: number,
+    end: number
+  ) => {
+    if (target === 'title') {
+      const nextSpans = toggleFormatInRange(
+        node.title,
+        node.style,
+        node.titleSpans,
+        start,
+        end,
+        attr
+      );
+      onUpdateNode(node.id, { titleSpans: nextSpans });
+    } else {
+      const nextSpans = toggleFormatInRange(
+        node.body,
+        bodyStyle,
+        node.bodySpans,
+        start,
+        end,
+        attr
+      );
+      onUpdateNode(node.id, { bodySpans: nextSpans });
+    }
+  };
+
+  const handleToggleTargetGlobal = (
+    target: NodeTextTarget,
+    attr: InlineStyleAttr
+  ) => {
+    if (target === 'title') {
+      const nextVal = !node.style[attr];
+      const nextStyle = { ...node.style, [attr]: nextVal };
+      const nextSpans = clearFormatPropFromSpans(
+        node.titleSpans,
+        attr,
+        node.title.length,
+        nextStyle
+      );
+      const patch: Partial<CanvasNode> = {
+        style: nextStyle,
+        titleSpans: nextSpans,
+      };
+      if (!node.bodyStyle) patch.bodyStyle = bodyStyle;
+      onUpdateNode(node.id, patch);
+    } else {
+      const nextVal = !bodyStyle[attr];
+      const nextBodyStyle = { ...bodyStyle, [attr]: nextVal };
+      const nextSpans = clearFormatPropFromSpans(
+        node.bodySpans,
+        attr,
+        node.body.length,
+        nextBodyStyle
+      );
+      onUpdateNode(node.id, {
+        bodyStyle: nextBodyStyle,
+        bodySpans: nextSpans,
+      });
+    }
+  };
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (isPresenting) {
@@ -263,34 +327,32 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
             )}
 
             {editing ? (
-              <textarea
-                ref={titleInputRef}
-                data-text-target="title"
-                rows={1}
+              <RichTextEditable
+                nodeId={node.id}
+                target="title"
                 value={node.title}
-                onFocus={() => onFocusTextTarget?.(node.id, 'title')}
-                onChange={(e) => onUpdateNode(node.id, { title: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    setEditing(false);
-                  }
-                  if (e.key === 'Escape') setEditing(false);
-                }}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onFocusTextTarget?.(node.id, 'title');
-                }}
+                spans={node.titleSpans}
+                baseStyle={node.style}
+                multiline={false}
+                placeholder="Judul gagasan..."
+                autoFocus={editFocusTarget === 'title'}
+                onFocusTarget={(nid, tgt) => onFocusTextTarget?.(nid, tgt)}
+                onCommit={(nextTitle, nextSpans) =>
+                  onUpdateNode(node.id, { title: nextTitle, titleSpans: nextSpans })
+                }
+                onToggleInlineStyle={(attr, s, e) =>
+                  handleToggleTargetInline('title', attr, s, e)
+                }
+                onToggleGlobalStyle={(attr) => handleToggleTargetGlobal('title', attr)}
+                onSelectionChange={onTextSelectionChange}
+                onRequestFinish={() => setEditing(false)}
                 style={{
                   fontFamily: `"${node.style.fontFamily}", sans-serif`,
                   fontSize: `${node.style.fontSize}px`,
-                  fontWeight: node.style.bold ? 700 : 400,
-                  fontStyle: node.style.italic ? 'italic' : 'normal',
-                  textDecoration: node.style.underline ? 'underline' : 'none',
                   color: resolvedTextColor,
                   textAlign: node.style.align || 'left',
                 }}
-                className={`w-full leading-snug break-words border border-blue-400 rounded px-1.5 py-0.5 focus:outline-none resize-none overflow-hidden ${
+                className={`w-full leading-snug break-words border border-blue-400 rounded px-1.5 py-0.5 min-h-[1.5em] ${
                   isDarkCard ? 'bg-slate-950/60' : 'bg-white/85'
                 }`}
               />
@@ -299,15 +361,20 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
                 style={{
                   fontFamily: `"${node.style.fontFamily}", sans-serif`,
                   fontSize: `${node.style.fontSize}px`,
-                  fontWeight: node.style.bold ? 700 : 400,
-                  fontStyle: node.style.italic ? 'italic' : 'normal',
-                  textDecoration: node.style.underline ? 'underline' : 'none',
                   color: resolvedTextColor,
                   textAlign: node.style.align || 'left',
                 }}
-                className="leading-snug break-words"
+                className="leading-snug break-words whitespace-pre-wrap"
               >
-                {node.title || 'Tanpa Judul'}
+                {node.title ? (
+                  <RichTextRunsView
+                    text={node.title}
+                    baseStyle={node.style}
+                    spans={node.titleSpans}
+                  />
+                ) : (
+                  <RichTextRunsView text="Tanpa Judul" baseStyle={node.style} />
+                )}
               </div>
             )}
           </div>
@@ -343,31 +410,35 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
 
         {/* Body text */}
         {editing ? (
-          <textarea
-            ref={bodyInputRef}
-            data-text-target="body"
+          <RichTextEditable
+            nodeId={node.id}
+            target="body"
             value={node.body}
-            rows={3}
-            onFocus={() => onFocusTextTarget?.(node.id, 'body')}
-            onChange={(e) => onUpdateNode(node.id, { body: e.target.value })}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              onFocusTextTarget?.(node.id, 'body');
-            }}
+            spans={node.bodySpans}
+            baseStyle={bodyStyle}
+            multiline
             placeholder="Tambahkan catatan ide, deskripsi, atau detail..."
+            autoFocus={editFocusTarget === 'body'}
+            onFocusTarget={(nid, tgt) => onFocusTextTarget?.(nid, tgt)}
+            onCommit={(nextBody, nextSpans) =>
+              onUpdateNode(node.id, { body: nextBody, bodySpans: nextSpans })
+            }
+            onToggleInlineStyle={(attr, s, e) =>
+              handleToggleTargetInline('body', attr, s, e)
+            }
+            onToggleGlobalStyle={(attr) => handleToggleTargetGlobal('body', attr)}
+            onSelectionChange={onTextSelectionChange}
+            onRequestFinish={() => setEditing(false)}
             style={{
               fontFamily: `"${bodyStyle.fontFamily}", sans-serif`,
               fontSize: `${bodyStyle.fontSize}px`,
-              fontWeight: bodyStyle.bold ? 700 : 400,
-              fontStyle: bodyStyle.italic ? 'italic' : 'normal',
-              textDecoration: bodyStyle.underline ? 'underline' : 'none',
               color: resolvedBodyColor,
               textAlign: bodyStyle.align || 'left',
             }}
-            className={`mt-2 w-full border rounded-md px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y ${
+            className={`mt-2 w-full border rounded-md px-2 py-1.5 min-h-[4.6em] focus:ring-1 focus:ring-blue-500 ${
               isDarkCard
-                ? 'bg-slate-950/60 border-slate-700 placeholder:text-slate-500'
-                : 'bg-white/85 border-slate-300 placeholder:text-slate-400'
+                ? 'bg-slate-950/60 border-slate-700'
+                : 'bg-white/85 border-slate-300'
             }`}
           />
         ) : (
@@ -384,15 +455,16 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
               style={{
                 fontFamily: `"${bodyStyle.fontFamily}", sans-serif`,
                 fontSize: `${bodyStyle.fontSize}px`,
-                fontWeight: bodyStyle.bold ? 700 : 400,
-                fontStyle: bodyStyle.italic ? 'italic' : 'normal',
-                textDecoration: bodyStyle.underline ? 'underline' : 'none',
                 color: resolvedBodyColor,
                 textAlign: bodyStyle.align || 'left',
               }}
               className="mt-1.5 leading-relaxed whitespace-pre-wrap break-words"
             >
-              {node.body}
+              <RichTextRunsView
+                text={node.body}
+                baseStyle={bodyStyle}
+                spans={node.bodySpans}
+              />
             </p>
           )
         )}

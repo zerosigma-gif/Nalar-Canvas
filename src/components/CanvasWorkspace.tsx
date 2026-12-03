@@ -19,6 +19,7 @@ import {
   isNodeInsideFrame,
 } from '../utils/frameGrouping';
 import { estimateNodeHeight } from '../utils/layout';
+import { ActiveTextSelection } from '../utils/richText';
 import { computeTimeframeGrid } from '../utils/timeframe';
 
 interface CanvasWorkspaceProps {
@@ -42,6 +43,7 @@ interface CanvasWorkspaceProps {
   onSelectEdge: (edgeId: string | null) => void;
   onSelectFrame: (frameId: string | null) => void;
   onFocusTextTarget?: (nodeId: string, target: NodeTextTarget) => void;
+  onTextSelectionChange?: (selection: ActiveTextSelection | null) => void;
   onMoveNode: (nodeId: string, x: number, y: number, commit?: boolean) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => void;
   onMoveFrame: (
@@ -84,6 +86,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onSelectEdge,
   onSelectFrame,
   onFocusTextTarget,
+  onTextSelectionChange,
   onMoveNode,
   onUpdateNode,
   onMoveFrame,
@@ -155,7 +158,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (
         e.code === 'Space' &&
         !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement)
+        !(e.target instanceof HTMLTextAreaElement) &&
+        !(e.target instanceof HTMLElement && e.target.isContentEditable)
       ) {
         setSpacePressed(true);
       }
@@ -1362,6 +1366,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               remoteSelectors={remoteSelectors}
               onSelect={(id) => onSelectNode(id)}
               onFocusTextTarget={onFocusTextTarget}
+              onTextSelectionChange={onTextSelectionChange}
               onStartDrag={handleStartNodeDrag}
               onUpdateNode={onUpdateNode}
               onSpawnChild={onSpawnChild}

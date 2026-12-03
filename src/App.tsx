@@ -72,6 +72,7 @@ import {
   estimateNodeHeight,
   organizeBoardByTemplate,
 } from './utils/layout';
+import { ActiveTextSelection } from './utils/richText';
 import { computeTimeframeGrid } from './utils/timeframe';
 
 const ROOM_ID_ALPHANUM =
@@ -208,6 +209,8 @@ export default function App() {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
   const [activeTextTarget, setActiveTextTarget] = useState<NodeTextTarget>('title');
+  const [activeTextSelection, setActiveTextSelection] =
+    useState<ActiveTextSelection | null>(null);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [autoOrganize, setAutoOrganize] = useState<boolean>(false);
   const autoOrganizeRef = useRef(autoOrganize);
@@ -1841,6 +1844,7 @@ export default function App() {
     (nodeId: string | null) => {
       if (nodeId !== selectedNodeId) {
         setActiveTextTarget('title');
+        setActiveTextSelection(null);
       }
       setSelectedNodeId(nodeId);
       if (nodeId) {
@@ -1976,7 +1980,8 @@ export default function App() {
       const isInput =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement;
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -2827,7 +2832,9 @@ export default function App() {
           nodes={board.nodes}
           edges={board.edges}
           activeTextTarget={activeTextTarget}
+          activeTextSelection={activeTextSelection}
           onChangeTextTarget={setActiveTextTarget}
+          onTextSelectionChange={setActiveTextSelection}
           onUpdateNode={handleUpdateNode}
           onUpdateEdgesColor={handleUpdateEdgesColor}
           onDeleteEdge={handleDeleteEdge}
@@ -2897,6 +2904,7 @@ export default function App() {
           onSelectEdge={handleSelectEdge}
           onSelectFrame={handleSelectFrame}
           onFocusTextTarget={handleFocusTextTarget}
+          onTextSelectionChange={setActiveTextSelection}
           onMoveNode={handleMoveNode}
           onUpdateNode={handleUpdateNode}
           onMoveFrame={handleMoveFrame}

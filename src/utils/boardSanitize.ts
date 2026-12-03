@@ -10,6 +10,7 @@ import type {
   DynamicRow,
   DynamicTableData,
   FontFamilyOption,
+  InlineTextSpan,
   MediaAttachment,
   NodeKind,
   NodeTextStyle,
@@ -328,6 +329,32 @@ function sanitizeCustomAttributes(raw: unknown): CustomNodeAttribute[] {
   return result;
 }
 
+function sanitizeInlineSpans(raw: unknown, textLength: number): InlineTextSpan[] {
+  if (!Array.isArray(raw) || textLength <= 0) return [];
+  const result: InlineTextSpan[] = [];
+  for (let i = 0; i < raw.length && result.length < 200; i++) {
+    const item = raw[i];
+    if (!isPlainObject(item)) continue;
+    if (typeof item.start !== 'number' || typeof item.end !== 'number') continue;
+    if (!Number.isFinite(item.start) || !Number.isFinite(item.end)) continue;
+    const start = Math.max(0, Math.min(textLength, Math.round(item.start)));
+    const end = Math.max(0, Math.min(textLength, Math.round(item.end)));
+    if (start >= end) continue;
+    const span: InlineTextSpan = { start, end };
+    if (typeof item.bold === 'boolean') span.bold = item.bold;
+    if (typeof item.italic === 'boolean') span.italic = item.italic;
+    if (typeof item.underline === 'boolean') span.underline = item.underline;
+    if (
+      span.bold !== undefined ||
+      span.italic !== undefined ||
+      span.underline !== undefined
+    ) {
+      result.push(span);
+    }
+  }
+  return result;
+}
+
 const FALLBACK_TITLE_STYLE: NodeTextStyle = {
   fontFamily: 'Plus Jakarta Sans',
   fontSize: 15,
@@ -431,6 +458,11 @@ export function trySanitizeBoardDocument(
         }
       : undefined;
 
+    const sanitizedTitle = typeof n.title === 'string' ? n.title.slice(0, 500) : '';
+    const sanitizedBody = typeof n.body === 'string' ? n.body.slice(0, 10_000) : '';
+    const titleSpans = sanitizeInlineSpans(n.titleSpans, sanitizedTitle.length);
+    const bodySpans = sanitizeInlineSpans(n.bodySpans, sanitizedBody.length);
+
     nodes.push({
       id,
       parentId,
@@ -438,8 +470,10 @@ export function trySanitizeBoardDocument(
       x: clampFinite(n.x, 0, -1_000_000, 1_000_000),
       y: clampFinite(n.y, 0, -1_000_000, 1_000_000),
       width: clampFinite(n.width, 248, 140, 1200),
-      title: typeof n.title === 'string' ? n.title.slice(0, 500) : '',
-      body: typeof n.body === 'string' ? n.body.slice(0, 10_000) : '',
+      title: sanitizedTitle,
+      body: sanitizedBody,
+      ...(titleSpans.length > 0 ? { titleSpans } : {}),
+      ...(bodySpans.length > 0 ? { bodySpans } : {}),
       symbols,
       tags,
       customAttributes,

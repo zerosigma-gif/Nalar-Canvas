@@ -34,6 +34,15 @@ import {
 } from '../utils/templates';
 import { NodeAttributesPopover } from './NodeAttributesPopover';
 import { SymbolPopover } from './SymbolPopover';
+import {
+  ActiveTextSelection,
+  InlineStyleAttr,
+  applyTextEditToSpans,
+  clearFormatPropFromSpans,
+  getElementSelectionOffsets,
+  isFormatActiveInRange,
+  toggleFormatInRange,
+} from '../utils/richText';
 
 interface NodeFormattingBarProps {
   node: CanvasNode | null;
@@ -41,7 +50,9 @@ interface NodeFormattingBarProps {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   activeTextTarget: NodeTextTarget;
+  activeTextSelection?: ActiveTextSelection | null;
   onChangeTextTarget: (target: NodeTextTarget) => void;
+  onTextSelectionChange?: (selection: ActiveTextSelection | null) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => void;
   onUpdateEdgesColor: (edgeIds: string[], color: string, live?: boolean) => void;
   onDeleteEdge: (edgeId: string) => void;
@@ -61,7 +72,9 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
   nodes,
   edges,
   activeTextTarget,
+  activeTextSelection = null,
   onChangeTextTarget,
+  onTextSelectionChange,
   onUpdateNode,
   onUpdateEdgesColor,
   onDeleteEdge,
@@ -190,6 +203,75 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
     currentAlign === 'center' ? 'Tengah' : currentAlign === 'right' ? 'Kanan' : 'Kiri';
   const attributeCount = (node.tags?.length ?? 0) + (node.customAttributes?.length ?? 0);
 
+  const findEditableElement = (target: NodeTextTarget): HTMLElement | null => {
+    const escapedNodeId =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(node.id)
+        : node.id.replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+    const selector = `[data-node-id="${escapedNodeId}"] [data-text-target="${target}"]`;
+    return document.querySelector<HTMLElement>(selector);
+  };
+
+  const resolveActiveRange = (
+    target: NodeTextTarget
+  ): { start: number; end: number } | null => {
+    const el = findEditableElement(target);
+    if (el) {
+      const liveOffsets = getElementSelectionOffsets(el);
+      if (liveOffsets) return liveOffsets;
+    }
+    if (
+      activeTextSelection &&
+      activeTextSelection.nodeId === node.id &&
+      activeTextSelection.target === target
+    ) {
+      return {
+        start: activeTextSelection.start,
+        end: activeTextSelection.end,
+      };
+    }
+    return null;
+  };
+
+  const currentRange = resolveActiveRange(activeTextTarget);
+  const hasRangeSelection = Boolean(
+    currentRange && currentRange.start < currentRange.end
+  );
+  const currentTargetText = activeTextTarget === 'body' ? node.body : node.title;
+  const currentTargetSpans =
+    activeTextTarget === 'body' ? node.bodySpans : node.titleSpans;
+
+  const isBoldActive = hasRangeSelection
+    ? isFormatActiveInRange(
+        currentTargetText,
+        activeStyle,
+        currentTargetSpans,
+        currentRange!.start,
+        currentRange!.end,
+        'bold'
+      )
+    : activeStyle.bold;
+  const isItalicActive = hasRangeSelection
+    ? isFormatActiveInRange(
+        currentTargetText,
+        activeStyle,
+        currentTargetSpans,
+        currentRange!.start,
+        currentRange!.end,
+        'italic'
+      )
+    : activeStyle.italic;
+  const isUnderlineActive = hasRangeSelection
+    ? isFormatActiveInRange(
+        currentTargetText,
+        activeStyle,
+        currentTargetSpans,
+        currentRange!.start,
+        currentRange!.end,
+        'underline'
+      )
+    : activeStyle.underline;
+
   const updateStyle = (patch: Partial<CanvasNode['style']>) => {
     if (activeTextTarget === 'body') {
       const currentBody = resolveBodyStyle(node);
@@ -208,6 +290,72 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
     onUpdateNode(node.id, nextPatch);
   };
 
+  const handleToggleInlineOrGlobal = (attr: InlineStyleAttr) => {
+    const range = resolveActiveRange(activeTextTarget);
+    if (range && range.start < range.end) {
+      if (activeTextTarget === 'body') {
+        const nextSpans = toggleFormatInRange(
+          node.body,
+          activeStyle,
+          node.bodySpans,
+          range.start,
+          range.end,
+          attr
+        );
+        onUpdateNode(node.id, { bodySpans: nextSpans });
+      } else {
+        const nextSpans = toggleFormatInRange(
+          node.title,
+          node.style,
+          node.titleSpans,
+          range.start,
+          range.end,
+          attr
+        );
+        onUpdateNode(node.id, { titleSpans: nextSpans });
+      }
+      onTextSelectionChange?.({
+        nodeId: node.id,
+        target: activeTextTarget,
+        start: range.start,
+        end: range.end,
+      });
+      return;
+    }
+
+    const nextVal = !activeStyle[attr];
+    if (activeTextTarget === 'body') {
+      const currentBody = resolveBodyStyle(node);
+      const nextBodyStyle = { ...currentBody, [attr]: nextVal };
+      const nextSpans = clearFormatPropFromSpans(
+        node.bodySpans,
+        attr,
+        node.body.length,
+        nextBodyStyle
+      );
+      onUpdateNode(node.id, {
+        bodyStyle: nextBodyStyle,
+        bodySpans: nextSpans,
+      });
+    } else {
+      const nextStyle = { ...node.style, [attr]: nextVal };
+      const nextSpans = clearFormatPropFromSpans(
+        node.titleSpans,
+        attr,
+        node.title.length,
+        nextStyle
+      );
+      const nextPatch: Partial<CanvasNode> = {
+        style: nextStyle,
+        titleSpans: nextSpans,
+      };
+      if (!node.bodyStyle) {
+        nextPatch.bodyStyle = resolveBodyStyle(node);
+      }
+      onUpdateNode(node.id, nextPatch);
+    }
+  };
+
   const handleToggleSymbol = (sym: string) => {
     const exists = node.symbols.includes(sym);
     onUpdateNode(node.id, {
@@ -223,24 +371,33 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
 
   const handleInsertIntoText = (target: NodeTextTarget, sym: string) => {
     const currentText = target === 'body' ? node.body || '' : node.title || '';
-    const escapedNodeId =
-      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(node.id)
-        : node.id.replace(/[^a-zA-Z0-9_-]/g, '\\$&');
-    const selector = `[data-node-id="${escapedNodeId}"] textarea[data-text-target="${target}"]`;
-    const textarea = document.querySelector<HTMLTextAreaElement>(selector);
+    const existingSpans = target === 'body' ? node.bodySpans : node.titleSpans;
+    const targetStyle = target === 'body' ? resolveBodyStyle(node) : node.style;
+    const range = resolveActiveRange(target);
 
-    if (textarea) {
-      const start = textarea.selectionStart ?? currentText.length;
-      const end = textarea.selectionEnd ?? start;
-      const nextText = currentText.slice(0, start) + sym + currentText.slice(end);
-      onUpdateNode(node.id, target === 'body' ? { body: nextText } : { title: nextText });
-      requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLTextAreaElement>(selector);
-        if (el) {
-          const caret = start + sym.length;
-          el.setSelectionRange(caret, caret);
-        }
+    if (range) {
+      const nextText =
+        currentText.slice(0, range.start) + sym + currentText.slice(range.end);
+      const nextSpans = applyTextEditToSpans(
+        currentText.length,
+        existingSpans,
+        range.start,
+        range.end,
+        sym,
+        targetStyle
+      );
+      const caret = range.start + sym.length;
+      onUpdateNode(
+        node.id,
+        target === 'body'
+          ? { body: nextText, bodySpans: nextSpans }
+          : { title: nextText, titleSpans: nextSpans }
+      );
+      onTextSelectionChange?.({
+        nodeId: node.id,
+        target,
+        start: caret,
+        end: caret,
       });
       return;
     }
@@ -339,15 +496,20 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
 
           <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
 
-          {/* Bold / Italic / Underline */}
+          {/* Bold / Italic / Underline (applies to selected text when highlighted, else whole field) */}
           <button
             type="button"
-            onClick={() => updateStyle({ bold: !activeStyle.bold })}
-            aria-pressed={activeStyle.bold}
-            title={`Tebal (${targetLabel})`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => handleToggleInlineOrGlobal('bold')}
+            aria-pressed={isBoldActive}
+            title={
+              hasRangeSelection
+                ? `Tebal Teks Terpilih (${targetLabel}, Ctrl+B)`
+                : `Tebal (${targetLabel})`
+            }
             aria-label={`Tebal ${targetLabel}`}
             className={`w-9 h-9 md:w-8 md:h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
-              activeStyle.bold
+              isBoldActive
                 ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
@@ -356,12 +518,17 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => updateStyle({ italic: !activeStyle.italic })}
-            aria-pressed={activeStyle.italic}
-            title={`Miring (${targetLabel})`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => handleToggleInlineOrGlobal('italic')}
+            aria-pressed={isItalicActive}
+            title={
+              hasRangeSelection
+                ? `Miring Teks Terpilih (${targetLabel}, Ctrl+I)`
+                : `Miring (${targetLabel})`
+            }
             aria-label={`Miring ${targetLabel}`}
             className={`w-9 h-9 md:w-8 md:h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
-              activeStyle.italic
+              isItalicActive
                 ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
@@ -370,12 +537,17 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => updateStyle({ underline: !activeStyle.underline })}
-            aria-pressed={activeStyle.underline}
-            title={`Garis Bawah (${targetLabel})`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => handleToggleInlineOrGlobal('underline')}
+            aria-pressed={isUnderlineActive}
+            title={
+              hasRangeSelection
+                ? `Garis Bawah Teks Terpilih (${targetLabel}, Ctrl+U)`
+                : `Garis Bawah (${targetLabel})`
+            }
             aria-label={`Garis Bawah ${targetLabel}`}
             className={`w-9 h-9 md:w-8 md:h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
-              activeStyle.underline
+              isUnderlineActive
                 ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
