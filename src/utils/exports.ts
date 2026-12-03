@@ -801,8 +801,8 @@ export async function renderBoardToCanvas(
 
     // Border
     drawRoundedRect(ctx, x, y, w, h, 10);
-    ctx.strokeStyle = node.accentColor || '#CBD5E1';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = node.accentColor || '#2563EB';
+    ctx.lineWidth = 2;
     ctx.stroke();
 
     const fontFamily = node.style.fontFamily || 'Plus Jakarta Sans';

@@ -332,9 +332,9 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
               width={w}
               height={h}
               rx={1.5}
-              fill={isSelected ? '#2563EB' : n.surfaceColor || '#FFFFFF'}
-              stroke={isSelected ? '#1D4ED8' : n.accentColor || '#64748B'}
-              strokeWidth={isSelected ? 1.2 : 0.8}
+              fill={isSelected ? n.accentColor || '#2563EB' : n.surfaceColor || '#FFFFFF'}
+              stroke={n.accentColor || '#64748B'}
+              strokeWidth={isSelected ? 1.4 : 0.9}
             />
           );
         })}

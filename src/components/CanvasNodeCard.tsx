@@ -61,6 +61,24 @@ function getSemanticTagClass(tag: string, isDarkCard: boolean): string {
   return isDarkCard ? 'text-sky-300' : 'text-blue-700';
 }
 
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) {
+    return `rgba(37, 99, 235, ${alpha})`;
+  }
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   node,
   isSelected,
@@ -80,6 +98,7 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
 }) => {
   const [editing, setEditing] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [branchBtnHovered, setBranchBtnHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const bodyInputRef = useRef<HTMLTextAreaElement>(null);
@@ -155,6 +174,24 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   };
 
   const peerBorderColor = remoteSelectors[0]?.color;
+  const accentHex = node.accentColor || '#2563EB';
+  const cardBorderColor = isConnectSource ? '#059669' : accentHex;
+  const ringColor = isConnectSource
+    ? '#059669'
+    : !isSelected && peerBorderColor
+    ? peerBorderColor
+    : accentHex;
+  const cardShadow = isPresenting
+    ? isSelected
+      ? `0 0 0 4px ${hexToRgba(accentHex, 0.42)}, 0 20px 25px -5px rgba(15, 23, 42, 0.2)`
+      : undefined
+    : isConnectSource
+    ? `0 0 0 3px ${hexToRgba('#059669', 0.32)}, 0 4px 12px -2px rgba(15, 23, 42, 0.1)`
+    : isSelected
+    ? `0 0 0 3px ${hexToRgba(accentHex, 0.28)}, 0 6px 16px -4px rgba(15, 23, 42, 0.14)`
+    : peerBorderColor
+    ? `0 0 0 2px ${hexToRgba(ringColor, 0.35)}`
+    : undefined;
 
   return (
     <div
@@ -164,11 +201,8 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
         transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
         width: `${node.width}px`,
         backgroundColor: resolvedBg,
-        borderColor: isSelected
-          ? '#2563EB'
-          : isConnectSource
-          ? '#059669'
-          : peerBorderColor || node.accentColor || '#CBD5E1',
+        borderColor: cardBorderColor,
+        boxShadow: cardShadow,
       }}
       onPointerDown={handlePointerDown}
       onDoubleClick={(e) => {
@@ -179,7 +213,7 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
           setEditing(true);
         }
       }}
-      className={`group absolute top-0 left-0 rounded-xl border transition-all duration-300 select-none ${
+      className={`group absolute top-0 left-0 rounded-xl border-2 transition-all duration-300 select-none ${
         isPresenting
           ? 'cursor-pointer'
           : tool === 'connect'
@@ -190,10 +224,10 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
       } ${
         isPresenting
           ? isSelected
-            ? 'ring-4 ring-blue-500/45 shadow-xl z-30 opacity-100'
+            ? 'z-30 opacity-100'
             : 'shadow-sm z-10 opacity-50 hover:opacity-85'
           : isSelected
-          ? 'ring-2 ring-blue-500/35 shadow-md z-20'
+          ? 'z-20'
           : 'shadow-sm hover:shadow-md z-10'
       }`}
     >
@@ -206,12 +240,6 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
           <span>{remoteSelectors.map((p) => p.name).join(', ')}</span>
         </div>
       )}
-
-      {/* Top accent hairline bar */}
-      <div
-        className="h-1 w-full rounded-t-[10px]"
-        style={{ backgroundColor: node.accentColor || '#2563EB' }}
-      />
 
       <div className="p-3.5">
         {/* Header row: Symbols + Title + Quick Edit */}
@@ -530,12 +558,19 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
+            onMouseEnter={() => setBranchBtnHovered(true)}
+            onMouseLeave={() => setBranchBtnHovered(false)}
             onClick={(e) => {
               e.stopPropagation();
               onSpawnChild(node.id);
             }}
             title="Tambah Cabang Ide Anak"
-            className={`absolute -right-3.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 shadow-sm flex items-center justify-center text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white hover:border-blue-600 transition-all ${
+            style={{
+              backgroundColor: branchBtnHovered ? accentHex : undefined,
+              borderColor: branchBtnHovered ? accentHex : hexToRgba(accentHex, 0.55),
+              color: branchBtnHovered ? '#FFFFFF' : accentHex,
+            }}
+            className={`absolute -right-3.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white dark:bg-slate-800 border shadow-sm flex items-center justify-center transition-all ${
               isSelected ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'
             }`}
           >

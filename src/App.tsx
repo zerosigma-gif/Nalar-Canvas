@@ -1094,9 +1094,72 @@ export default function App() {
         patch.style !== undefined;
       commitBoardChange(
         (prev) => {
+          let nextNodes = prev.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n));
+          let nextEdges = prev.edges;
+
+          if (typeof patch.accentColor === 'string') {
+            const nextAccent = patch.accentColor;
+            const targetNode = prev.nodes.find((n) => n.id === nodeId);
+            if (targetNode) {
+              const prevAccent = (targetNode.accentColor || '#2563EB').toLowerCase();
+              const childrenByParent = new Map<string, CanvasNode[]>();
+              for (const candidate of prev.nodes) {
+                if (candidate.parentId) {
+                  const arr = childrenByParent.get(candidate.parentId) ?? [];
+                  arr.push(candidate);
+                  childrenByParent.set(candidate.parentId, arr);
+                }
+              }
+
+              const recoloredNodeIds = new Set<string>([nodeId]);
+              const queue: string[] = [nodeId];
+              while (queue.length > 0) {
+                const currId = queue.shift()!;
+                for (const child of childrenByParent.get(currId) ?? []) {
+                  if (recoloredNodeIds.has(child.id)) continue;
+                  const childAccent = (child.accentColor || '#2563EB').toLowerCase();
+                  if (childAccent === prevAccent) {
+                    recoloredNodeIds.add(child.id);
+                    queue.push(child.id);
+                  }
+                }
+              }
+
+              if (recoloredNodeIds.size > 1) {
+                nextNodes = nextNodes.map((n) =>
+                  recoloredNodeIds.has(n.id) && n.id !== nodeId
+                    ? { ...n, accentColor: nextAccent }
+                    : n
+                );
+              }
+
+              nextEdges = prev.edges.map((edge) => {
+                const connectsToParent =
+                  Boolean(targetNode.parentId) &&
+                  ((edge.sourceId === targetNode.parentId && edge.targetId === nodeId) ||
+                    (edge.sourceId === nodeId && edge.targetId === targetNode.parentId));
+                const insideRecoloredSubtree =
+                  recoloredNodeIds.has(edge.sourceId) && recoloredNodeIds.has(edge.targetId);
+                const edgeColorLower = (edge.color || '').toLowerCase();
+                const isMatchingOutgoingBranch =
+                  recoloredNodeIds.has(edge.sourceId) &&
+                  edge.targetId !== targetNode.parentId &&
+                  (!edgeColorLower ||
+                    edgeColorLower === prevAccent ||
+                    (edge.sourceId === nodeId && edgeColorLower === '#64748b'));
+
+                if (connectsToParent || insideRecoloredSubtree || isMatchingOutgoingBranch) {
+                  return { ...edge, color: nextAccent };
+                }
+                return edge;
+              });
+            }
+          }
+
           const updated = {
             ...prev,
-            nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
+            nodes: nextNodes,
+            edges: nextEdges,
           };
           return isTimeframeAutoPlacement
             ? organizeBoardByTemplate(updated, 'timeframe')
