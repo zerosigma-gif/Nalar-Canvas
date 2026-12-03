@@ -21,6 +21,7 @@ interface CanvasFrameBoxProps {
   onFitToNodes: (frameId: string) => void;
   onOrganizeFrame?: (frameId: string) => void;
   onDeleteFrame: (frameId: string) => void;
+  layerMode?: 'full' | 'backdrop' | 'chrome';
 }
 
 export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
@@ -41,6 +42,7 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
   onFitToNodes,
   onOrganizeFrame,
   onDeleteFrame,
+  layerMode = 'full',
 }) => {
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const pickerWrapperRef = useRef<HTMLDivElement>(null);
@@ -91,26 +93,60 @@ export const CanvasFrameBox: React.FC<CanvasFrameBoxProps> = ({
 
   const isCollapsed = Boolean(frame.collapsed);
 
+  if (layerMode === 'backdrop') {
+    return (
+      <div
+        data-frame-id={frame.id}
+        style={{
+          transform: `translate3d(${frame.x}px, ${frame.y}px, 0)`,
+          width: `${frame.width}px`,
+          height: isCollapsed ? '42px' : `${frame.height}px`,
+          backgroundColor: bodyTint,
+          borderColor,
+          boxShadow: isProxyHighlighted
+            ? `0 0 0 3px ${hexToRgba(activeColor, 0.34)}`
+            : isDropTarget
+            ? `0 0 0 3px ${hexToRgba(activeColor, 0.26)}`
+            : isSelected
+            ? `0 0 0 2px ${hexToRgba(activeColor, 0.22)}`
+            : undefined,
+        }}
+        className={`group/frame absolute top-0 left-0 rounded-2xl border-[1.75px] transition-[box-shadow,border-color,background-color] duration-150 select-none pointer-events-none z-[2] ${
+          isDropTarget ? 'border-dashed' : ''
+        }`}
+      />
+    );
+  }
+
+  const isChromeOnly = layerMode === 'chrome';
+
   return (
     <div
-      data-frame-id={frame.id}
+      data-frame-id={isChromeOnly ? undefined : frame.id}
+      data-frame-chrome-id={isChromeOnly ? frame.id : undefined}
       style={{
         transform: `translate3d(${frame.x}px, ${frame.y}px, 0)`,
         width: `${frame.width}px`,
         height: isCollapsed ? '42px' : `${frame.height}px`,
-        backgroundColor: bodyTint,
-        borderColor,
-        boxShadow: isProxyHighlighted
-          ? `0 0 0 3px ${hexToRgba(activeColor, 0.34)}`
-          : isDropTarget
-          ? `0 0 0 3px ${hexToRgba(activeColor, 0.26)}`
-          : isSelected
-          ? `0 0 0 2px ${hexToRgba(activeColor, 0.22)}`
-          : undefined,
+        ...(isChromeOnly
+          ? {}
+          : {
+              backgroundColor: bodyTint,
+              borderColor,
+              boxShadow: isProxyHighlighted
+                ? `0 0 0 3px ${hexToRgba(activeColor, 0.34)}`
+                : isDropTarget
+                ? `0 0 0 3px ${hexToRgba(activeColor, 0.26)}`
+                : isSelected
+                ? `0 0 0 2px ${hexToRgba(activeColor, 0.22)}`
+                : undefined,
+            }),
       }}
-      className={`group/frame absolute top-0 left-0 rounded-2xl border-[1.75px] transition-all duration-150 select-none pointer-events-none ${
-        colorPickerOpen ? 'z-30' : 'z-[3]'
-      } ${isDropTarget ? 'border-dashed' : ''}`}
+      className={`group/frame absolute top-0 left-0 rounded-2xl border-[1.75px] ${
+        isChromeOnly ? 'border-transparent' : 'transition-[box-shadow,border-color,background-color] duration-150'
+      } select-none pointer-events-none ${
+        colorPickerOpen ? 'z-[35]' : isChromeOnly ? 'z-[6]' : 'z-[3]'
+      } ${!isChromeOnly && isDropTarget ? 'border-dashed' : ''}`}
     >
       {/* Top Frame Header Strip: Drag Handle + Direct Inline Name/Description Input + Dropup/Dropdown + Color Picker */}
       <div

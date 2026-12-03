@@ -14,9 +14,11 @@ import {
   buildFrameProxyLinks,
   computeProxyConnectorGeometry,
   findEnclosingFrame,
+  getEdgeCrossingFrames,
   getGroupedNodesInFrame,
   getVisibleFrames,
   isNodeInsideFrame,
+  pickEdgeActionAnchor,
 } from '../utils/frameGrouping';
 import { estimateNodeHeight } from '../utils/layout';
 import { ActiveTextSelection } from '../utils/richText';
@@ -592,6 +594,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     [visibleFrames]
   );
 
+  const expandedVisibleFrames = useMemo(
+    () => orderedFrames.filter((f) => !f.collapsed),
+    [orderedFrames]
+  );
+
   const svgBounds = useMemo(() => {
     let minX = -1200;
     let minY = -900;
@@ -927,10 +934,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Grouping Frames Layer (above Timeframe background, behind connector edges & nodes) */}
+        {/* Grouping Frame Backdrops Layer (above Timeframe background, strictly behind edges & nodes) */}
         {orderedFrames.map((frame) => (
           <CanvasFrameBox
-            key={frame.id}
+            key={`backdrop-${frame.id}`}
+            layerMode="backdrop"
             frame={frame}
             groupedNodeCount={frameNodeCounts.get(frame.id) ?? 0}
             externalLinkCount={externalLinkCounts.get(frame.id) ?? 0}
@@ -950,9 +958,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           />
         ))}
 
-        {/* Foreground SVG Edges Layer */}
+        {/* SVG Edges Layer (above Frame backdrops, strictly below Frame headers/controls & Nodes) */}
         <div
-          className="absolute top-0 left-0 pointer-events-none z-[5]"
+          className="absolute top-0 left-0 pointer-events-none z-[4]"
           style={{
             transform: `translate3d(${svgBounds.minX}px, ${svgBounds.minY}px, 0)`,
             width: `${svgBounds.width}px`,
@@ -982,6 +990,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             let midX = (sx + tx) / 2;
             let midY = (sy + ty) / 2;
             let spineJunction: { x: number; y: number } | null = null;
+            let anchorCandidates: { x: number; y: number }[] = [];
 
             if (edge.style === 'orthogonal') {
               const srcBottom = src.y + srcH - 1;
@@ -990,6 +999,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               pathD = `M ${sx} ${srcBottom} V ${elbowY} H ${tx} V ${tgtTop}`;
               midX = (sx + tx) / 2;
               midY = elbowY;
+              anchorCandidates = [
+                { x: midX, y: midY },
+                { x: sx + (tx - sx) * 0.25, y: elbowY },
+                { x: sx + (tx - sx) * 0.75, y: elbowY },
+                { x: sx, y: (srcBottom + elbowY) / 2 },
+                { x: tx, y: (elbowY + tgtTop) / 2 },
+              ];
             } else if (edge.style === 'fishbone') {
               const tgtIsHead =
                 fishboneSpine &&
@@ -1054,13 +1070,40 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   }
                 }
               }
+              anchorCandidates = [{ x: midX, y: midY }];
             } else if (edge.style === 'straight') {
               pathD = `M ${sx} ${sy} L ${tx} ${ty}`;
+              anchorCandidates = [
+                { x: midX, y: midY },
+                { x: sx + (tx - sx) * 0.25, y: sy + (ty - sy) * 0.25 },
+                { x: sx + (tx - sx) * 0.75, y: sy + (ty - sy) * 0.75 },
+                { x: sx + (tx - sx) * 0.15, y: sy + (ty - sy) * 0.15 },
+                { x: sx + (tx - sx) * 0.85, y: sy + (ty - sy) * 0.85 },
+              ];
             } else {
               // Organic mind-map Bezier curve
               const dx = (tx - sx) * 0.5;
-              pathD = `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
+              const c1x = sx + dx;
+              const c2x = tx - dx;
+              pathD = `M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${ty}, ${tx} ${ty}`;
+              const evalBezier = (t: number) => {
+                const mt = 1 - t;
+                return {
+                  x: mt ** 3 * sx + 3 * mt ** 2 * t * c1x + 3 * mt * t ** 2 * c2x + t ** 3 * tx,
+                  y: mt ** 3 * sy + 3 * mt ** 2 * t * sy + 3 * mt * t ** 2 * ty + t ** 3 * ty,
+                };
+              };
+              anchorCandidates = [0.5, 0.28, 0.72, 0.16, 0.84].map(evalBezier);
             }
+
+            const crossingFrames = getEdgeCrossingFrames({
+              sourceRect: { x: src.x, y: src.y, width: src.width || 248, height: srcH },
+              targetRect: { x: tgt.x, y: tgt.y, width: tgt.width || 248, height: tgtH },
+              expandedFrames: expandedVisibleFrames,
+            });
+            const actionAnchor = pickEdgeActionAnchor(anchorCandidates, crossingFrames);
+            const hasCrossing = crossingFrames.length > 0;
+            const edgeMaskId = `edge-frame-mask-${edge.id}`;
 
             const isHovered = hoveredEdgeId === edge.id;
             const isDeleteHovered = hoveredDeleteEdgeId === edge.id;
@@ -1069,64 +1112,114 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
             return (
               <g key={edge.id} className="pointer-events-auto">
-                {/* Wide hit target for easy edge hover & selection */}
-                <path
-                  d={pathD}
-                  fill="none"
-                  stroke="transparent"
-                  strokeWidth={16}
-                  className={isPresenting ? 'pointer-events-none' : 'cursor-pointer'}
-                  onMouseEnter={() => setHoveredEdgeId(edge.id)}
-                  onMouseLeave={() => setHoveredEdgeId(null)}
-                  onPointerDown={(e) => {
-                    if (!isPresenting && tool !== 'pan' && !spacePressed && e.button === 0) {
-                      e.stopPropagation();
-                    }
-                  }}
-                  onClick={(e) => {
-                    if (!isPresenting && tool !== 'pan' && !spacePressed) {
-                      e.stopPropagation();
-                      onSelectEdge(edge.id);
-                    }
-                  }}
-                />
-                {/* Soft color halo when connector line is selected */}
-                {isSelectedEdge && !isDeleteHovered && (
+                {hasCrossing && (
+                  <>
+                    <defs>
+                      <mask
+                        id={edgeMaskId}
+                        maskUnits="userSpaceOnUse"
+                        x={svgBounds.minX}
+                        y={svgBounds.minY}
+                        width={svgBounds.width}
+                        height={svgBounds.height}
+                      >
+                        <rect
+                          x={svgBounds.minX}
+                          y={svgBounds.minY}
+                          width={svgBounds.width}
+                          height={svgBounds.height}
+                          fill="white"
+                        />
+                        {crossingFrames.map((cf) => (
+                          <rect
+                            key={`mask-rect-${cf.id}`}
+                            x={cf.x}
+                            y={cf.y}
+                            width={cf.width}
+                            height={cf.height}
+                            rx={16}
+                            ry={16}
+                            fill="black"
+                          />
+                        ))}
+                      </mask>
+                    </defs>
+                    {/* Subtle dashed under-pass guide inside unrelated crossing frames */}
+                    <path
+                      d={pathD}
+                      fill="none"
+                      stroke={edgeStrokeColor}
+                      strokeOpacity={isSelectedEdge || isHovered ? 0.36 : 0.18}
+                      strokeWidth={isSelectedEdge || isHovered ? 2.2 : 1.75}
+                      strokeDasharray="5 5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="pointer-events-none"
+                    />
+                  </>
+                )}
+
+                <g mask={hasCrossing ? `url(#${edgeMaskId})` : undefined}>
+                  {/* Wide hit target for easy edge hover & selection (masked out inside unrelated frames) */}
                   <path
                     d={pathD}
                     fill="none"
-                    stroke={edgeStrokeColor}
-                    strokeOpacity={0.28}
-                    strokeWidth={8}
+                    stroke="transparent"
+                    strokeWidth={16}
+                    className={isPresenting ? 'pointer-events-none' : 'cursor-pointer'}
+                    onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                    onMouseLeave={() => setHoveredEdgeId(null)}
+                    onPointerDown={(e) => {
+                      if (!isPresenting && tool !== 'pan' && !spacePressed && e.button === 0) {
+                        e.stopPropagation();
+                      }
+                    }}
+                    onClick={(e) => {
+                      if (!isPresenting && tool !== 'pan' && !spacePressed) {
+                        e.stopPropagation();
+                        onSelectEdge(edge.id);
+                      }
+                    }}
+                  />
+                  {/* Soft color halo when connector line is selected */}
+                  {isSelectedEdge && !isDeleteHovered && (
+                    <path
+                      d={pathD}
+                      fill="none"
+                      stroke={edgeStrokeColor}
+                      strokeOpacity={0.28}
+                      strokeWidth={8}
+                      strokeLinecap="round"
+                      className="pointer-events-none"
+                    />
+                  )}
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke={isDeleteHovered ? '#EF4444' : edgeStrokeColor}
+                    strokeWidth={isDeleteHovered || isSelectedEdge ? 3.2 : isHovered ? 2.8 : 2.2}
                     strokeLinecap="round"
-                    className="pointer-events-none"
+                    strokeLinejoin="round"
+                    className="transition-colors pointer-events-none"
                   />
-                )}
-                <path
-                  d={pathD}
-                  fill="none"
-                  stroke={isDeleteHovered ? '#EF4444' : edgeStrokeColor}
-                  strokeWidth={isDeleteHovered || isSelectedEdge ? 3.2 : isHovered ? 2.8 : 2.2}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="transition-colors pointer-events-none"
-                />
-                {spineJunction && (
-                  <circle
-                    cx={spineJunction.x}
-                    cy={spineJunction.y}
-                    r={4}
-                    fill={isDeleteHovered ? '#EF4444' : edgeStrokeColor}
-                    className="pointer-events-none"
-                  />
-                )}
-                {/* Always-accessible line trash can icon button on connecting line (hidden during presentation) */}
+                  {spineJunction && (
+                    <circle
+                      cx={spineJunction.x}
+                      cy={spineJunction.y}
+                      r={4}
+                      fill={isDeleteHovered ? '#EF4444' : edgeStrokeColor}
+                      className="pointer-events-none"
+                    />
+                  )}
+                </g>
+
+                {/* Always-accessible line trash can icon button on connecting line (positioned outside unrelated frames) */}
                 {!isPresenting && (
                   <g
                     role="button"
                     tabIndex={0}
                     aria-label="Hapus garis penghubung"
-                    transform={`translate(${midX}, ${midY}) scale(${isDeleteHovered ? 1.12 : 1})`}
+                    transform={`translate(${actionAnchor.x}, ${actionAnchor.y}) scale(${isDeleteHovered ? 1.12 : 1})`}
                     style={{ pointerEvents: 'all' }}
                     onPointerDown={(e) => {
                       e.stopPropagation();
@@ -1179,6 +1272,29 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               link.target.rect,
               link.style
             );
+            const crossingFrames = getEdgeCrossingFrames({
+              sourceRect: link.source.rect,
+              targetRect: link.target.rect,
+              expandedFrames: expandedVisibleFrames,
+              excludeFrameIds: link.involvedFrameIds,
+            });
+            const proxyHasCrossing = crossingFrames.length > 0;
+            const proxyMaskId = `proxy-frame-mask-${link.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+            const badgePos = pickEdgeActionAnchor(
+              [
+                { x: geom.midX, y: geom.midY },
+                {
+                  x: (geom.p1.x + geom.midX) / 2,
+                  y: (geom.p1.y + geom.midY) / 2,
+                },
+                {
+                  x: (geom.midX + geom.p2.x) / 2,
+                  y: (geom.midY + geom.p2.y) / 2,
+                },
+              ],
+              crossingFrames
+            );
+
             const isHoveredProxy = hoveredProxyKey === link.key;
             const badgeLabel = `${link.count} tautan`;
             const badgeW = 24 + badgeLabel.length * 6.2;
@@ -1198,99 +1314,147 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
             return (
               <g key={`proxy-${link.key}`} className="pointer-events-auto">
-                <path
-                  d={geom.pathD}
-                  fill="none"
-                  stroke="transparent"
-                  strokeWidth={18}
-                  className={isPresenting ? 'pointer-events-none' : 'cursor-pointer'}
-                  onMouseEnter={() => setHoveredProxyKey(link.key)}
-                  onMouseLeave={() => setHoveredProxyKey(null)}
-                  onPointerDown={(e) => {
-                    if (!isPresenting && tool !== 'pan' && !spacePressed && e.button === 0) {
-                      e.stopPropagation();
-                    }
-                  }}
-                  onClick={handleExpandProxyFrames}
-                >
-                  <title>{proxyTooltip}</title>
-                </path>
+                {proxyHasCrossing && (
+                  <>
+                    <defs>
+                      <mask
+                        id={proxyMaskId}
+                        maskUnits="userSpaceOnUse"
+                        x={svgBounds.minX}
+                        y={svgBounds.minY}
+                        width={svgBounds.width}
+                        height={svgBounds.height}
+                      >
+                        <rect
+                          x={svgBounds.minX}
+                          y={svgBounds.minY}
+                          width={svgBounds.width}
+                          height={svgBounds.height}
+                          fill="white"
+                        />
+                        {crossingFrames.map((cf) => (
+                          <rect
+                            key={`proxy-mask-rect-${cf.id}`}
+                            x={cf.x}
+                            y={cf.y}
+                            width={cf.width}
+                            height={cf.height}
+                            rx={16}
+                            ry={16}
+                            fill="black"
+                          />
+                        ))}
+                      </mask>
+                    </defs>
+                    <path
+                      d={geom.pathD}
+                      fill="none"
+                      stroke={link.color}
+                      strokeOpacity={isHoveredProxy ? 0.35 : 0.18}
+                      strokeWidth={1.8}
+                      strokeDasharray="4 5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="pointer-events-none"
+                    />
+                  </>
+                )}
 
-                {isHoveredProxy && (
+                <g mask={proxyHasCrossing ? `url(#${proxyMaskId})` : undefined}>
+                  <path
+                    d={geom.pathD}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={18}
+                    className={isPresenting ? 'pointer-events-none' : 'cursor-pointer'}
+                    onMouseEnter={() => setHoveredProxyKey(link.key)}
+                    onMouseLeave={() => setHoveredProxyKey(null)}
+                    onPointerDown={(e) => {
+                      if (!isPresenting && tool !== 'pan' && !spacePressed && e.button === 0) {
+                        e.stopPropagation();
+                      }
+                    }}
+                    onClick={handleExpandProxyFrames}
+                  >
+                    <title>{proxyTooltip}</title>
+                  </path>
+
+                  {isHoveredProxy && (
+                    <path
+                      d={geom.pathD}
+                      fill="none"
+                      stroke={link.color}
+                      strokeOpacity={0.22}
+                      strokeWidth={8}
+                      strokeLinecap="round"
+                      className="pointer-events-none"
+                    />
+                  )}
+
                   <path
                     d={geom.pathD}
                     fill="none"
                     stroke={link.color}
-                    strokeOpacity={0.22}
-                    strokeWidth={8}
+                    strokeWidth={isHoveredProxy ? 2.8 : 2.2}
+                    strokeDasharray="6 4"
                     strokeLinecap="round"
-                    className="pointer-events-none"
+                    strokeLinejoin="round"
+                    className="pointer-events-none transition-colors"
                   />
-                )}
 
-                <path
-                  d={geom.pathD}
-                  fill="none"
-                  stroke={link.color}
-                  strokeWidth={isHoveredProxy ? 2.8 : 2.2}
-                  strokeDasharray="6 4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="pointer-events-none transition-all"
-                />
-
-                {/* Source border anchor (double-ring socket for collapsed frame, dot for node) */}
-                {link.source.kind === 'frame' ? (
-                  <g className="pointer-events-none">
+                  {/* Source border anchor (double-ring socket for collapsed frame, dot for node) */}
+                  {link.source.kind === 'frame' ? (
+                    <g className="pointer-events-none">
+                      <circle
+                        cx={geom.p1.x}
+                        cy={geom.p1.y}
+                        r={5.5}
+                        fill={darkMode ? '#0F172A' : '#FFFFFF'}
+                        stroke={link.color}
+                        strokeWidth={2}
+                      />
+                      <circle cx={geom.p1.x} cy={geom.p1.y} r={2.2} fill={link.color} />
+                    </g>
+                  ) : (
                     <circle
                       cx={geom.p1.x}
                       cy={geom.p1.y}
-                      r={5.5}
-                      fill={darkMode ? '#0F172A' : '#FFFFFF'}
-                      stroke={link.color}
-                      strokeWidth={2}
+                      r={3}
+                      fill={link.color}
+                      className="pointer-events-none"
                     />
-                    <circle cx={geom.p1.x} cy={geom.p1.y} r={2.2} fill={link.color} />
-                  </g>
-                ) : (
-                  <circle
-                    cx={geom.p1.x}
-                    cy={geom.p1.y}
-                    r={3}
-                    fill={link.color}
-                    className="pointer-events-none"
-                  />
-                )}
+                  )}
 
-                {/* Target border anchor (double-ring socket for collapsed frame, dot for node) */}
-                {link.target.kind === 'frame' ? (
-                  <g className="pointer-events-none">
+                  {/* Target border anchor (double-ring socket for collapsed frame, dot for node) */}
+                  {link.target.kind === 'frame' ? (
+                    <g className="pointer-events-none">
+                      <circle
+                        cx={geom.p2.x}
+                        cy={geom.p2.y}
+                        r={5.5}
+                        fill={darkMode ? '#0F172A' : '#FFFFFF'}
+                        stroke={link.color}
+                        strokeWidth={2}
+                      />
+                      <circle cx={geom.p2.x} cy={geom.p2.y} r={2.2} fill={link.color} />
+                    </g>
+                  ) : (
                     <circle
                       cx={geom.p2.x}
                       cy={geom.p2.y}
-                      r={5.5}
-                      fill={darkMode ? '#0F172A' : '#FFFFFF'}
-                      stroke={link.color}
-                      strokeWidth={2}
+                      r={3}
+                      fill={link.color}
+                      className="pointer-events-none"
                     />
-                    <circle cx={geom.p2.x} cy={geom.p2.y} r={2.2} fill={link.color} />
-                  </g>
-                ) : (
-                  <circle
-                    cx={geom.p2.x}
-                    cy={geom.p2.y}
-                    r={3}
-                    fill={link.color}
-                    className="pointer-events-none"
-                  />
-                )}
+                  )}
+                </g>
 
                 {/* Interactive representative link pill badge (clicks expand collapsed frame) */}
                 <g
                   role={isPresenting ? undefined : 'button'}
                   tabIndex={isPresenting ? undefined : 0}
                   aria-label={proxyTooltip}
-                  transform={`translate(${geom.midX}, ${geom.midY}) scale(${isHoveredProxy ? 1.06 : 1})`}
+                  transform={`translate(${badgePos.x}, ${badgePos.y}) scale(${isHoveredProxy ? 1.06 : 1})`}
                   style={{ pointerEvents: isPresenting ? 'none' : 'all' }}
                   onMouseEnter={() => setHoveredProxyKey(link.key)}
                   onMouseLeave={() => setHoveredProxyKey(null)}
@@ -1347,6 +1511,30 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           })}
           </svg>
         </div>
+
+        {/* Grouping Frame Interactive Chrome Layer (headers, drag borders & resize handles strictly ABOVE edges, below Nodes) */}
+        {orderedFrames.map((frame) => (
+          <CanvasFrameBox
+            key={`chrome-${frame.id}`}
+            layerMode="chrome"
+            frame={frame}
+            groupedNodeCount={frameNodeCounts.get(frame.id) ?? 0}
+            externalLinkCount={externalLinkCounts.get(frame.id) ?? 0}
+            isSelected={selectedFrameId === frame.id}
+            isDropTarget={dropTargetFrameId === frame.id}
+            isProxyHighlighted={hoveredProxyFrameIds.has(frame.id)}
+            isPresenting={isPresenting}
+            tool={tool}
+            darkMode={darkMode}
+            onSelect={onSelectFrame}
+            onStartDrag={handleStartFrameDrag}
+            onStartResize={handleStartFrameResize}
+            onUpdateFrame={onUpdateFrame}
+            onFitToNodes={onFitFrameToNodes}
+            onOrganizeFrame={onOrganizeFrame}
+            onDeleteFrame={onDeleteFrame}
+          />
+        ))}
 
         {/* Nodes Layer */}
         {visibleNodes.map((node) => {

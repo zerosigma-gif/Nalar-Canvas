@@ -277,7 +277,7 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
           setEditing(true);
         }
       }}
-      className={`group absolute top-0 left-0 rounded-xl border-2 transition-all duration-300 select-none ${
+      className={`group absolute top-0 left-0 rounded-xl border-2 transition-[box-shadow,border-color,background-color,opacity] duration-200 select-none ${
         isPresenting
           ? 'cursor-pointer'
           : tool === 'connect'

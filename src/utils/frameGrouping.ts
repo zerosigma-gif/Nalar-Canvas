@@ -434,3 +434,103 @@ export function computeFitBoundsForNodes(
     height: Math.max(200, Math.round(maxY - minY + padding.top + padding.bottom)),
   };
 }
+
+function isPointInsideRect(
+  px: number,
+  py: number,
+  rect: RectBox,
+  pad = 0
+): boolean {
+  return (
+    px >= rect.x - pad &&
+    px <= rect.x + rect.width + pad &&
+    py >= rect.y - pad &&
+    py <= rect.y + rect.height + pad
+  );
+}
+
+function rectsOverlap(a: RectBox, b: RectBox): boolean {
+  return (
+    a.x <= b.x + b.width &&
+    a.x + a.width >= b.x &&
+    a.y <= b.y + b.height &&
+    a.y + a.height >= b.y
+  );
+}
+
+/**
+ * Returns expanded frames that an edge passes across without owning either endpoint.
+ * Used so unrelated frames never get sliced or click-blocked by transiting lines.
+ */
+export function getEdgeCrossingFrames(params: {
+  sourceRect: RectBox;
+  targetRect: RectBox;
+  expandedFrames: CanvasFrame[];
+  excludeFrameIds?: readonly string[];
+  routeMargin?: number;
+}): CanvasFrame[] {
+  const {
+    sourceRect,
+    targetRect,
+    expandedFrames,
+    excludeFrameIds,
+    routeMargin = 64,
+  } = params;
+  if (expandedFrames.length === 0) return [];
+
+  const scx = sourceRect.x + sourceRect.width / 2;
+  const scy = sourceRect.y + sourceRect.height / 2;
+  const tcx = targetRect.x + targetRect.width / 2;
+  const tcy = targetRect.y + targetRect.height / 2;
+
+  const minX = Math.min(sourceRect.x, targetRect.x) - routeMargin;
+  const minY = Math.min(sourceRect.y, targetRect.y) - routeMargin;
+  const maxX =
+    Math.max(sourceRect.x + sourceRect.width, targetRect.x + targetRect.width) +
+    routeMargin;
+  const maxY =
+    Math.max(sourceRect.y + sourceRect.height, targetRect.y + targetRect.height) +
+    routeMargin;
+  const edgeBounds: RectBox = {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+
+  const excluded = excludeFrameIds ? new Set(excludeFrameIds) : null;
+  const crossing: CanvasFrame[] = [];
+
+  for (const frame of expandedFrames) {
+    if (frame.collapsed) continue;
+    if (excluded?.has(frame.id)) continue;
+    // Skip frames that own either endpoint
+    if (isPointInsideRect(scx, scy, frame) || isPointInsideRect(tcx, tcy, frame)) {
+      continue;
+    }
+    if (rectsOverlap(edgeBounds, frame)) {
+      crossing.push(frame);
+    }
+  }
+
+  return crossing;
+}
+
+/**
+ * Picks a point along candidate polyline/bezier samples that lies outside `crossingFrames`,
+ * falling back to the primary midpoint when all samples are inside crossing frames.
+ */
+export function pickEdgeActionAnchor(
+  candidates: readonly { x: number; y: number }[],
+  crossingFrames: readonly CanvasFrame[],
+  pad = 12
+): { x: number; y: number } {
+  if (candidates.length === 0) return { x: 0, y: 0 };
+  if (crossingFrames.length === 0) return candidates[0];
+  for (const pt of candidates) {
+    const blocked = crossingFrames.some((f) => isPointInsideRect(pt.x, pt.y, f, pad));
+    if (!blocked) return pt;
+  }
+  return candidates[0];
+}
+

@@ -20,8 +20,10 @@ import {
   buildFrameProxyLinks,
   COLLAPSED_FRAME_HEIGHT,
   computeProxyConnectorGeometry,
+  getEdgeCrossingFrames,
   getVisibleFrames,
   isNodeInsideFrame,
+  pickEdgeActionAnchor,
 } from './frameGrouping';
 import { estimateNodeHeight } from './layout';
 import { formatCellValue } from './tableFormat';
@@ -97,7 +99,7 @@ function wrapTextLines(
   return lines;
 }
 
-function drawRoundedRect(
+function appendRoundedRectSubpath(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -106,13 +108,24 @@ function drawRoundedRect(
   r: number
 ): void {
   const radius = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
   ctx.moveTo(x + radius, y);
   ctx.arcTo(x + w, y, x + w, y + h, radius);
   ctx.arcTo(x + w, y + h, x, y + h, radius);
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  ctx.beginPath();
+  appendRoundedRectSubpath(ctx, x, y, w, h, r);
 }
 
 interface StyledCanvasSegment {
@@ -696,10 +709,11 @@ export async function renderBoardToCanvas(
     }
   }
 
-  // Draw Grouping Frames above Timeframe/Fishbone backgrounds, behind Edges & Nodes
+  // Draw Grouping Frame Backdrops & Outer Borders (behind Edges & Nodes)
   const exportFrames = [...visibleExportFrames].sort(
     (a, b) => b.width * b.height - a.width * a.height
   );
+  const expandedExportFrames = exportFrames.filter((f) => !f.collapsed);
   const frameBaseSurface = darkMode ? '#0F172A' : '#FFFFFF';
   for (const frame of exportFrames) {
     ctx.save();
@@ -711,28 +725,17 @@ export async function renderBoardToCanvas(
     ctx.strokeStyle = hexToRgba(activeColor, darkMode ? 0.65 : 0.55);
     ctx.lineWidth = 1.75;
     ctx.stroke();
-
-    // Header band inside frame top
-    ctx.save();
-    ctx.clip();
-    ctx.fillStyle = mixHexColor(activeColor, frameBaseSurface, darkMode ? 0.28 : 0.17);
-    ctx.fillRect(frame.x, frame.y, frame.width, frame.collapsed ? fh : 36);
-    if (!frame.collapsed) {
-      ctx.strokeStyle = hexToRgba(activeColor, darkMode ? 0.3 : 0.22);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(frame.x, frame.y + 36);
-      ctx.lineTo(frame.x + frame.width, frame.y + 36);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = darkMode ? '#F1F5F9' : '#0F172A';
-    ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText((frame.title || 'Grup Frame').slice(0, 64), frame.x + 14, frame.y + 23);
-    ctx.restore();
     ctx.restore();
   }
+
+  const clipOutsideCrossingFrames = (crossing: typeof expandedExportFrames) => {
+    ctx.beginPath();
+    ctx.rect(minX - margin, minY - margin, worldW, worldH);
+    for (const cf of crossing) {
+      appendRoundedRectSubpath(ctx, cf.x, cf.y, cf.width, cf.height, 14);
+    }
+    ctx.clip('evenodd');
+  };
 
   const fishboneRibMap = new Map<
     string,
@@ -783,95 +786,126 @@ export async function renderBoardToCanvas(
     ctx.fillStyle = edgeStroke;
     ctx.lineWidth = 2.2;
     ctx.lineCap = 'round';
-    ctx.beginPath();
+    const buildEdgeSubpath = (): { x: number; y: number } | null => {
+      let jp: { x: number; y: number } | null = null;
+      ctx.beginPath();
+      if (edge.style === 'orthogonal') {
+        const midY = (sy + ty) / 2;
+        ctx.moveTo(sx, src.node.y + src.h - 1);
+        ctx.lineTo(sx, midY);
+        ctx.lineTo(tx, midY);
+        ctx.lineTo(tx, tgt.node.y + 1);
+      } else if (edge.style === 'fishbone') {
+        const tgtIsHead =
+          fishboneHeadBox &&
+          (tgt.node.id === fishboneHeadBox.node.id || tgt.node.kind === 'fishbone-head');
+        const srcIsHead =
+          fishboneHeadBox &&
+          (src.node.id === fishboneHeadBox.node.id || src.node.kind === 'fishbone-head');
 
-    let junctionPoint: { x: number; y: number } | null = null;
+        if (fishboneHeadBox && (tgtIsHead || srcIsHead)) {
+          const catBox = tgtIsHead ? src : tgt;
+          const rib = fishboneRibMap.get(catBox.node.id);
+          if (rib) {
+            ctx.moveTo(rib.catCenterX, rib.startY);
+            ctx.lineTo(rib.joinX, rib.spineY);
+            jp = { x: rib.joinX, y: rib.spineY };
+          }
+        } else {
+          const srcRib = fishboneRibMap.get(src.node.id);
+          const tgtRib = fishboneRibMap.get(tgt.node.id);
+          const activeRib = srcRib ?? tgtRib;
+          let drewOnRib = false;
 
-    if (edge.style === 'orthogonal') {
-      const midY = (sy + ty) / 2;
-      ctx.moveTo(sx, src.node.y + src.h - 1);
-      ctx.lineTo(sx, midY);
-      ctx.lineTo(tx, midY);
-      ctx.lineTo(tx, tgt.node.y + 1);
-    } else if (edge.style === 'fishbone') {
-      const tgtIsHead =
-        fishboneHeadBox &&
-        (tgt.node.id === fishboneHeadBox.node.id || tgt.node.kind === 'fishbone-head');
-      const srcIsHead =
-        fishboneHeadBox &&
-        (src.node.id === fishboneHeadBox.node.id || src.node.kind === 'fishbone-head');
+          if (activeRib) {
+            const childBox = srcRib ? tgt : src;
+            const childCenterY = srcRib ? ty : sy;
+            const minRibY = Math.min(activeRib.startY, activeRib.spineY);
+            const maxRibY = Math.max(activeRib.startY, activeRib.spineY);
+            const denom = activeRib.spineY - activeRib.startY;
+            if (Math.abs(denom) > 4 && childCenterY >= minRibY + 6 && childCenterY <= maxRibY - 6) {
+              const t = (childCenterY - activeRib.startY) / denom;
+              const onRibX = activeRib.catCenterX + t * (activeRib.joinX - activeRib.catCenterX);
+              if (childBox.node.x + childBox.w <= onRibX + 8) {
+                const anchorX = Math.min(childBox.node.x + childBox.w - 1, onRibX);
+                ctx.moveTo(anchorX, childCenterY);
+                ctx.lineTo(onRibX, childCenterY);
+                drewOnRib = true;
+              } else if (childBox.node.x >= onRibX - 8) {
+                const anchorX = Math.max(childBox.node.x + 1, onRibX);
+                ctx.moveTo(anchorX, childCenterY);
+                ctx.lineTo(onRibX, childCenterY);
+                drewOnRib = true;
+              }
+            }
+          }
 
-      if (fishboneHeadBox && (tgtIsHead || srcIsHead)) {
-        const catBox = tgtIsHead ? src : tgt;
-        const rib = fishboneRibMap.get(catBox.node.id);
-        if (rib) {
-          ctx.moveTo(rib.catCenterX, rib.startY);
-          ctx.lineTo(rib.joinX, rib.spineY);
-          junctionPoint = { x: rib.joinX, y: rib.spineY };
-        }
-      } else {
-        const srcRib = fishboneRibMap.get(src.node.id);
-        const tgtRib = fishboneRibMap.get(tgt.node.id);
-        const activeRib = srcRib ?? tgtRib;
-        let drewOnRib = false;
-
-        if (activeRib) {
-          const childBox = srcRib ? tgt : src;
-          const childCenterY = srcRib ? ty : sy;
-          const minRibY = Math.min(activeRib.startY, activeRib.spineY);
-          const maxRibY = Math.max(activeRib.startY, activeRib.spineY);
-          const denom = activeRib.spineY - activeRib.startY;
-          if (Math.abs(denom) > 4 && childCenterY >= minRibY + 6 && childCenterY <= maxRibY - 6) {
-            const t = (childCenterY - activeRib.startY) / denom;
-            const onRibX = activeRib.catCenterX + t * (activeRib.joinX - activeRib.catCenterX);
-            if (childBox.node.x + childBox.w <= onRibX + 8) {
-              const anchorX = Math.min(childBox.node.x + childBox.w - 1, onRibX);
-              ctx.moveTo(anchorX, childCenterY);
-              ctx.lineTo(onRibX, childCenterY);
-              drewOnRib = true;
-            } else if (childBox.node.x >= onRibX - 8) {
-              const anchorX = Math.max(childBox.node.x + 1, onRibX);
-              ctx.moveTo(anchorX, childCenterY);
-              ctx.lineTo(onRibX, childCenterY);
-              drewOnRib = true;
+          if (!drewOnRib) {
+            if (tgt.node.x + tgt.w <= src.node.x) {
+              const childRightX = tgt.node.x + tgt.w - 1;
+              const ribX = Math.min(sx, childRightX + 54);
+              ctx.moveTo(childRightX, ty);
+              ctx.lineTo(ribX, ty);
+              ctx.lineTo(sx, sy);
+            } else if (src.node.x + src.w <= tgt.node.x) {
+              const srcRightX = src.node.x + src.w - 1;
+              const ribX = Math.min(tx, srcRightX + 54);
+              ctx.moveTo(srcRightX, sy);
+              ctx.lineTo(ribX, sy);
+              ctx.lineTo(tx, ty);
+            } else {
+              ctx.moveTo(sx, sy);
+              ctx.lineTo(tx, ty);
             }
           }
         }
-
-        if (!drewOnRib) {
-          if (tgt.node.x + tgt.w <= src.node.x) {
-            const childRightX = tgt.node.x + tgt.w - 1;
-            const ribX = Math.min(sx, childRightX + 54);
-            ctx.moveTo(childRightX, ty);
-            ctx.lineTo(ribX, ty);
-            ctx.lineTo(sx, sy);
-          } else if (src.node.x + src.w <= tgt.node.x) {
-            const srcRightX = src.node.x + src.w - 1;
-            const ribX = Math.min(tx, srcRightX + 54);
-            ctx.moveTo(srcRightX, sy);
-            ctx.lineTo(ribX, sy);
-            ctx.lineTo(tx, ty);
-          } else {
-            ctx.moveTo(sx, sy);
-            ctx.lineTo(tx, ty);
-          }
-        }
+      } else if (edge.style === 'straight') {
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(tx, ty);
+      } else {
+        // Bezier
+        const dx = (tx - sx) * 0.5;
+        ctx.moveTo(sx, sy);
+        ctx.bezierCurveTo(sx + dx, sy, tx - dx, ty, tx, ty);
       }
-    } else if (edge.style === 'straight') {
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(tx, ty);
-    } else {
-      // Bezier
-      const dx = (tx - sx) * 0.5;
-      ctx.moveTo(sx, sy);
-      ctx.bezierCurveTo(sx + dx, sy, tx - dx, ty, tx, ty);
-    }
-    ctx.stroke();
+      return jp;
+    };
 
-    if (junctionPoint) {
-      ctx.beginPath();
-      ctx.arc(junctionPoint.x, junctionPoint.y, 4, 0, Math.PI * 2);
-      ctx.fill();
+    const crossingFrames = getEdgeCrossingFrames({
+      sourceRect: { x: src.node.x, y: src.node.y, width: src.w, height: src.h },
+      targetRect: { x: tgt.node.x, y: tgt.node.y, width: tgt.w, height: tgt.h },
+      expandedFrames: expandedExportFrames,
+    });
+
+    if (crossingFrames.length > 0) {
+      // Subtle dashed under-pass inside unrelated frames
+      ctx.save();
+      ctx.globalAlpha = 0.2;
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([5, 5]);
+      buildEdgeSubpath();
+      ctx.stroke();
+      ctx.restore();
+
+      // Solid line masked strictly outside unrelated crossing frames
+      ctx.save();
+      clipOutsideCrossingFrames(crossingFrames);
+      const junctionPoint = buildEdgeSubpath();
+      ctx.stroke();
+      if (junctionPoint) {
+        ctx.beginPath();
+        ctx.arc(junctionPoint.x, junctionPoint.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else {
+      const junctionPoint = buildEdgeSubpath();
+      ctx.stroke();
+      if (junctionPoint) {
+        ctx.beginPath();
+        ctx.arc(junctionPoint.x, junctionPoint.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
@@ -891,34 +925,48 @@ export async function renderBoardToCanvas(
       link.target.rect,
       link.style
     );
-    ctx.save();
-    ctx.strokeStyle = link.color;
-    ctx.fillStyle = link.color;
-    ctx.lineWidth = 2.2;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    ctx.moveTo(geom.p1.x, geom.p1.y);
-    if (geom.elbowPoints) {
-      for (const pt of geom.elbowPoints) {
-        ctx.lineTo(pt.x, pt.y);
+    const crossingFrames = getEdgeCrossingFrames({
+      sourceRect: link.source.rect,
+      targetRect: link.target.rect,
+      expandedFrames: expandedExportFrames,
+      excludeFrameIds: link.involvedFrameIds,
+    });
+    const badgePos = pickEdgeActionAnchor(
+      [
+        { x: geom.midX, y: geom.midY },
+        {
+          x: (geom.p1.x + geom.midX) / 2,
+          y: (geom.p1.y + geom.midY) / 2,
+        },
+        {
+          x: (geom.midX + geom.p2.x) / 2,
+          y: (geom.midY + geom.p2.y) / 2,
+        },
+      ],
+      crossingFrames
+    );
+
+    const buildProxySubpath = () => {
+      ctx.beginPath();
+      ctx.moveTo(geom.p1.x, geom.p1.y);
+      if (geom.elbowPoints) {
+        for (const pt of geom.elbowPoints) {
+          ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.lineTo(geom.p2.x, geom.p2.y);
+      } else if (geom.c1 && geom.c2) {
+        ctx.bezierCurveTo(
+          geom.c1.x,
+          geom.c1.y,
+          geom.c2.x,
+          geom.c2.y,
+          geom.p2.x,
+          geom.p2.y
+        );
+      } else {
+        ctx.lineTo(geom.p2.x, geom.p2.y);
       }
-      ctx.lineTo(geom.p2.x, geom.p2.y);
-    } else if (geom.c1 && geom.c2) {
-      ctx.bezierCurveTo(
-        geom.c1.x,
-        geom.c1.y,
-        geom.c2.x,
-        geom.c2.y,
-        geom.p2.x,
-        geom.p2.y
-      );
-    } else {
-      ctx.lineTo(geom.p2.x, geom.p2.y);
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
+    };
 
     const drawEndpointAnchor = (kind: 'node' | 'frame', pt: { x: number; y: number }) => {
       if (kind === 'frame') {
@@ -940,8 +988,41 @@ export async function renderBoardToCanvas(
         ctx.fill();
       }
     };
-    drawEndpointAnchor(link.source.kind, geom.p1);
-    drawEndpointAnchor(link.target.kind, geom.p2);
+
+    ctx.save();
+    ctx.strokeStyle = link.color;
+    ctx.fillStyle = link.color;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (crossingFrames.length > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.18;
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 5]);
+      buildProxySubpath();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      clipOutsideCrossingFrames(crossingFrames);
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([6, 4]);
+      buildProxySubpath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawEndpointAnchor(link.source.kind, geom.p1);
+      drawEndpointAnchor(link.target.kind, geom.p2);
+      ctx.restore();
+    } else {
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([6, 4]);
+      buildProxySubpath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawEndpointAnchor(link.source.kind, geom.p1);
+      drawEndpointAnchor(link.target.kind, geom.p2);
+    }
 
     const badgeLabel = `${link.count} tautan`;
     ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
@@ -950,8 +1031,8 @@ export async function renderBoardToCanvas(
     const badgeH = 22;
     drawRoundedRect(
       ctx,
-      geom.midX - badgeW / 2,
-      geom.midY - badgeH / 2,
+      badgePos.x - badgeW / 2,
+      badgePos.y - badgeH / 2,
       badgeW,
       badgeH,
       badgeH / 2
@@ -965,7 +1046,32 @@ export async function renderBoardToCanvas(
     ctx.fillStyle = darkMode ? '#F1F5F9' : '#0F172A';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(badgeLabel, geom.midX, geom.midY + 0.5);
+    ctx.fillText(badgeLabel, badgePos.x, badgePos.y + 0.5);
+    ctx.restore();
+  }
+
+  // Draw Grouping Frame Header Bands & Titles ABOVE Edges, strictly BELOW Nodes
+  for (const frame of exportFrames) {
+    ctx.save();
+    const activeColor = frame.color || '#2563EB';
+    const fh = frame.collapsed ? COLLAPSED_FRAME_HEIGHT : frame.height;
+    drawRoundedRect(ctx, frame.x, frame.y, frame.width, fh, 14);
+    ctx.clip();
+    ctx.fillStyle = mixHexColor(activeColor, frameBaseSurface, darkMode ? 0.28 : 0.17);
+    ctx.fillRect(frame.x, frame.y, frame.width, frame.collapsed ? fh : 36);
+    if (!frame.collapsed) {
+      ctx.strokeStyle = hexToRgba(activeColor, darkMode ? 0.3 : 0.22);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(frame.x, frame.y + 36);
+      ctx.lineTo(frame.x + frame.width, frame.y + 36);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = darkMode ? '#F1F5F9' : '#0F172A';
+    ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText((frame.title || 'Grup Frame').slice(0, 64), frame.x + 14, frame.y + 23);
     ctx.restore();
   }
 
