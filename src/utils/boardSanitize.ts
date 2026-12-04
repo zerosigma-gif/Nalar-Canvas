@@ -41,6 +41,7 @@ const ALLOWED_TEMPLATES = new Set<TemplateId>([
 const ALLOWED_NODE_KINDS = new Set<NodeKind>([
   'topic',
   'note',
+  'text',
   'table',
   'media',
   'fishbone-head',
@@ -88,6 +89,14 @@ function clampFinite(val: unknown, fallback: number, min: number, max: number): 
 function safeHexColor(val: unknown, fallback: string): string {
   if (typeof val !== 'string') return fallback;
   const trimmed = val.trim();
+  return HEX_COLOR_REGEX.test(trimmed) ? trimmed : fallback;
+}
+
+function safeSurfaceColor(val: unknown, kind: NodeKind): string {
+  const fallback = kind === 'text' ? 'transparent' : '#FFFFFF';
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (trimmed.toLowerCase() === 'transparent') return 'transparent';
   return HEX_COLOR_REGEX.test(trimmed) ? trimmed : fallback;
 }
 
@@ -458,7 +467,10 @@ export function trySanitizeBoardDocument(
         }
       : undefined;
 
-    const sanitizedTitle = typeof n.title === 'string' ? n.title.slice(0, 500) : '';
+    const sanitizedTitle =
+      typeof n.title === 'string'
+        ? n.title.slice(0, kind === 'text' ? 4000 : 500)
+        : '';
     const sanitizedBody = typeof n.body === 'string' ? n.body.slice(0, 10_000) : '';
     const titleSpans = sanitizeInlineSpans(n.titleSpans, sanitizedTitle.length);
     const bodySpans = sanitizeInlineSpans(n.bodySpans, sanitizedBody.length);
@@ -469,7 +481,7 @@ export function trySanitizeBoardDocument(
       kind,
       x: clampFinite(n.x, 0, -1_000_000, 1_000_000),
       y: clampFinite(n.y, 0, -1_000_000, 1_000_000),
-      width: clampFinite(n.width, 248, 140, 1200),
+      width: clampFinite(n.width, kind === 'text' ? 260 : 248, 80, 1600),
       title: sanitizedTitle,
       body: sanitizedBody,
       ...(titleSpans.length > 0 ? { titleSpans } : {}),
@@ -480,7 +492,7 @@ export function trySanitizeBoardDocument(
       timestampStamp,
       style,
       bodyStyle,
-      surfaceColor: safeHexColor(n.surfaceColor, '#FFFFFF'),
+      surfaceColor: safeSurfaceColor(n.surfaceColor, kind),
       accentColor: safeHexColor(n.accentColor, '#2563EB'),
       collapsed: typeof n.collapsed === 'boolean' ? n.collapsed : false,
       table: sanitizeDynamicTable(n.table),

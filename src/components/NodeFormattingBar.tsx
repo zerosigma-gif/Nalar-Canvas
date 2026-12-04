@@ -63,7 +63,7 @@ interface NodeFormattingBarProps {
   onOpenMediaModal: (nodeId: string) => void;
 }
 
-const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28, 34];
+const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28, 34, 40, 48];
 const CONNECTOR_PRESET_COLORS = ['#64748B', ...ACCENT_COLORS];
 
 export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
@@ -194,10 +194,12 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
 
   if (!node) return null;
 
+  const isTextNode = node.kind === 'text';
+  const effectiveTarget: NodeTextTarget = isTextNode ? 'title' : activeTextTarget;
   const connectedEdgeIds = connectedEdges.map((e) => e.id);
   const primaryEdgeColor = connectedEdges[0]?.color || node.accentColor || '#64748B';
-  const activeStyle = activeTextTarget === 'body' ? resolveBodyStyle(node) : node.style;
-  const targetLabel = activeTextTarget === 'body' ? 'Isi' : 'Judul';
+  const activeStyle = effectiveTarget === 'body' ? resolveBodyStyle(node) : node.style;
+  const targetLabel = isTextNode ? 'Teks' : effectiveTarget === 'body' ? 'Isi' : 'Judul';
   const currentAlign = activeStyle.align || 'left';
   const alignLabel =
     currentAlign === 'center' ? 'Tengah' : currentAlign === 'right' ? 'Kanan' : 'Kiri';
@@ -233,13 +235,13 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
     return null;
   };
 
-  const currentRange = resolveActiveRange(activeTextTarget);
+  const currentRange = resolveActiveRange(effectiveTarget);
   const hasRangeSelection = Boolean(
     currentRange && currentRange.start < currentRange.end
   );
-  const currentTargetText = activeTextTarget === 'body' ? node.body : node.title;
+  const currentTargetText = effectiveTarget === 'body' ? node.body : node.title;
   const currentTargetSpans =
-    activeTextTarget === 'body' ? node.bodySpans : node.titleSpans;
+    effectiveTarget === 'body' ? node.bodySpans : node.titleSpans;
 
   const isBoldActive = hasRangeSelection
     ? isFormatActiveInRange(
@@ -273,7 +275,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
     : activeStyle.underline;
 
   const updateStyle = (patch: Partial<CanvasNode['style']>) => {
-    if (activeTextTarget === 'body') {
+    if (effectiveTarget === 'body') {
       const currentBody = resolveBodyStyle(node);
       onUpdateNode(node.id, {
         bodyStyle: { ...currentBody, ...patch },
@@ -284,16 +286,16 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
     const nextPatch: Partial<CanvasNode> = {
       style: { ...node.style, ...patch },
     };
-    if (!node.bodyStyle) {
+    if (!isTextNode && !node.bodyStyle) {
       nextPatch.bodyStyle = resolveBodyStyle(node);
     }
     onUpdateNode(node.id, nextPatch);
   };
 
   const handleToggleInlineOrGlobal = (attr: InlineStyleAttr) => {
-    const range = resolveActiveRange(activeTextTarget);
+    const range = resolveActiveRange(effectiveTarget);
     if (range && range.start < range.end) {
-      if (activeTextTarget === 'body') {
+      if (effectiveTarget === 'body') {
         const nextSpans = toggleFormatInRange(
           node.body,
           activeStyle,
@@ -316,7 +318,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
       }
       onTextSelectionChange?.({
         nodeId: node.id,
-        target: activeTextTarget,
+        target: effectiveTarget,
         start: range.start,
         end: range.end,
       });
@@ -324,7 +326,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
     }
 
     const nextVal = !activeStyle[attr];
-    if (activeTextTarget === 'body') {
+    if (effectiveTarget === 'body') {
       const currentBody = resolveBodyStyle(node);
       const nextBodyStyle = { ...currentBody, [attr]: nextVal };
       const nextSpans = clearFormatPropFromSpans(
@@ -349,7 +351,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
         style: nextStyle,
         titleSpans: nextSpans,
       };
-      if (!node.bodyStyle) {
+      if (!isTextNode && !node.bodyStyle) {
         nextPatch.bodyStyle = resolveBodyStyle(node);
       }
       onUpdateNode(node.id, nextPatch);
@@ -428,41 +430,45 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
         onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-1 px-2 py-1.5 overflow-x-auto">
-          {/* Target Selector: Judul vs Isi */}
-          <div
-            role="group"
-            aria-label="Target Pengaturan Teks"
-            className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => onChangeTextTarget('title')}
-              aria-pressed={activeTextTarget === 'title'}
-              title="Atur jenis huruf, ukuran, perataan & gaya teks Judul node"
-              className={`h-8 md:h-7 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeTextTarget === 'title'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Judul
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeTextTarget('body')}
-              aria-pressed={activeTextTarget === 'body'}
-              title="Atur jenis huruf, ukuran, perataan & gaya teks Isi / Catatan node"
-              className={`h-8 md:h-7 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeTextTarget === 'body'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Isi
-            </button>
-          </div>
+          {/* Target Selector: Judul/Isi for regular node cards */}
+          {!isTextNode && (
+            <>
+              <div
+                role="group"
+                aria-label="Target Pengaturan Teks"
+                className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeTextTarget('title')}
+                  aria-pressed={activeTextTarget === 'title'}
+                  title="Atur jenis huruf, ukuran, perataan & gaya teks Judul node"
+                  className={`h-8 md:h-7 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    activeTextTarget === 'title'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Judul
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeTextTarget('body')}
+                  aria-pressed={activeTextTarget === 'body'}
+                  title="Atur jenis huruf, ukuran, perataan & gaya teks Isi / Catatan node"
+                  className={`h-8 md:h-7 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    activeTextTarget === 'body'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Isi
+                </button>
+              </div>
 
-          <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+              <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+            </>
+          )}
 
           {/* Font Family */}
           <select
@@ -607,31 +613,33 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           </button>
 
           {/* Connector Line Color Picker Trigger */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowEdgeColorMenu((v) => !v);
-              setShowColorMenu(false);
-              setShowSymbolMenu(false);
-              setShowAttributeMenu(false);
-            }}
-            title="Warna Garis Penghubung"
-            aria-label="Warna Garis Penghubung"
-            className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              showEdgeColorMenu
-                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Spline className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Garis</span>
-            <span
-              className="w-3 h-3 rounded-full border border-slate-300 dark:border-slate-600"
-              style={{
-                backgroundColor: connectedEdges.length > 0 ? primaryEdgeColor : '#94A3B8',
+          {(!isTextNode || connectedEdges.length > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowEdgeColorMenu((v) => !v);
+                setShowColorMenu(false);
+                setShowSymbolMenu(false);
+                setShowAttributeMenu(false);
               }}
-            />
-          </button>
+              title="Warna Garis Penghubung"
+              aria-label="Warna Garis Penghubung"
+              className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showEdgeColorMenu
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Spline className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Garis</span>
+              <span
+                className="w-3 h-3 rounded-full border border-slate-300 dark:border-slate-600"
+                style={{
+                  backgroundColor: connectedEdges.length > 0 ? primaryEdgeColor : '#94A3B8',
+                }}
+              />
+            </button>
+          )}
 
           {/* Insert Symbol Popover Trigger */}
           <button
@@ -655,81 +663,89 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           </button>
 
           {/* Custom Tags & Attributes Popover Trigger */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowAttributeMenu((v) => !v);
-              setShowColorMenu(false);
-              setShowEdgeColorMenu(false);
-              setShowSymbolMenu(false);
-            }}
-            title="Label & Atribut Kustom Node"
-            aria-label="Label dan Atribut Kustom Node"
-            className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              showAttributeMenu || attributeCount > 0
-                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Label</span>
-            {attributeCount > 0 && (
-              <span className="text-[10px] font-mono tabular-nums opacity-85">
-                {attributeCount}
-              </span>
-            )}
-          </button>
+          {!isTextNode && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttributeMenu((v) => !v);
+                setShowColorMenu(false);
+                setShowEdgeColorMenu(false);
+                setShowSymbolMenu(false);
+              }}
+              title="Label & Atribut Kustom Node"
+              aria-label="Label dan Atribut Kustom Node"
+              className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showAttributeMenu || attributeCount > 0
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Tag className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Label</span>
+              {attributeCount > 0 && (
+                <span className="text-[10px] font-mono tabular-nums opacity-85">
+                  {attributeCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {/* Visual Media */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowColorMenu(false);
-              setShowEdgeColorMenu(false);
-              setShowSymbolMenu(false);
-              setShowAttributeMenu(false);
-              onOpenMediaModal(node.id);
-            }}
-            title="Sematkan Media Visual"
-            aria-label="Sematkan Media Visual"
-            className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              node.media
-                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <ImagePlus className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Media</span>
-          </button>
+          {!isTextNode && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowColorMenu(false);
+                setShowEdgeColorMenu(false);
+                setShowSymbolMenu(false);
+                setShowAttributeMenu(false);
+                onOpenMediaModal(node.id);
+              }}
+              title="Sematkan Media Visual"
+              aria-label="Sematkan Media Visual"
+              className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                node.media
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Media</span>
+            </button>
+          )}
 
           {/* Dynamic Table Toggle */}
-          <button
-            type="button"
-            onClick={toggleDynamicTable}
-            title="Tambah / Hapus Tabel Dinamis"
-            aria-label="Tambah atau Hapus Tabel Dinamis"
-            className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              node.table
-                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Table2 className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Tabel</span>
-          </button>
+          {!isTextNode && (
+            <button
+              type="button"
+              onClick={toggleDynamicTable}
+              title="Tambah / Hapus Tabel Dinamis"
+              aria-label="Tambah atau Hapus Tabel Dinamis"
+              className={`h-9 md:h-8 px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                node.table
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Tabel</span>
+            </button>
+          )}
 
           <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
 
           {/* Node Actions */}
-          <button
-            type="button"
-            onClick={() => onSpawnChild(node.id)}
-            title="Tambah Cabang Anak (Tab)"
-            aria-label="Tambah Cabang Anak"
-            className="w-9 h-9 md:w-8 md:h-8 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-          >
-            <GitBranchPlus className="w-3.5 h-3.5" />
-          </button>
+          {!isTextNode && (
+            <button
+              type="button"
+              onClick={() => onSpawnChild(node.id)}
+              title="Tambah Cabang Anak (Tab)"
+              aria-label="Tambah Cabang Anak"
+              className="w-9 h-9 md:w-8 md:h-8 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+            >
+              <GitBranchPlus className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onDuplicateNode(node.id)}
@@ -798,17 +814,35 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Warna Latar Kartu
+                  {isTextNode ? 'Warna Latar Teks' : 'Warna Latar Kartu'}
                 </span>
                 <input
                   type="color"
-                  value={node.surfaceColor || '#FFFFFF'}
+                  value={
+                    node.surfaceColor && node.surfaceColor !== 'transparent'
+                      ? node.surfaceColor
+                      : '#FFFFFF'
+                  }
                   onChange={(e) => onUpdateNode(node.id, { surfaceColor: e.target.value })}
                   className="w-6 h-5 cursor-pointer rounded border-0 bg-transparent"
-                  title="Pilih Warna Latar Kartu Kustom"
+                  title={isTextNode ? 'Pilih Warna Latar Teks Kustom' : 'Pilih Warna Latar Kartu Kustom'}
                 />
               </div>
               <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  title="Transparan"
+                  aria-label="Latar Transparan"
+                  onClick={() => onUpdateNode(node.id, { surfaceColor: 'transparent' })}
+                  className={`relative w-6 h-6 rounded-md border overflow-hidden bg-white dark:bg-slate-900 ${
+                    (node.surfaceColor || (isTextNode ? 'transparent' : '#FFFFFF')).toLowerCase() ===
+                    'transparent'
+                      ? 'ring-2 ring-blue-500 border-blue-400'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
+                >
+                  <span className="absolute inset-0 block bg-[linear-gradient(135deg,transparent_45%,#EF4444_45%,#EF4444_55%,transparent_55%)]" />
+                </button>
                 {NODE_SURFACE_COLORS.map((s) => (
                   <button
                     key={s.value}
@@ -817,7 +851,8 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
                     onClick={() => onUpdateNode(node.id, { surfaceColor: s.value })}
                     style={{ backgroundColor: s.value }}
                     className={`w-6 h-6 rounded-md border ${
-                      (node.surfaceColor || '#FFFFFF').toLowerCase() === s.value.toLowerCase()
+                      (node.surfaceColor || (isTextNode ? 'transparent' : '#FFFFFF')).toLowerCase() ===
+                      s.value.toLowerCase()
                         ? 'ring-2 ring-blue-500 border-white'
                         : 'border-slate-300 dark:border-slate-700'
                     }`}
@@ -826,35 +861,37 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
               </div>
             </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Aksen Kartu & Cabang
-                </span>
-                <input
-                  type="color"
-                  value={node.accentColor || '#2563EB'}
-                  onChange={(e) => onUpdateNode(node.id, { accentColor: e.target.value })}
-                  className="w-6 h-5 cursor-pointer rounded border-0 bg-transparent"
-                  title="Pilih Warna Aksen Kustom"
-                />
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {ACCENT_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => onUpdateNode(node.id, { accentColor: c })}
-                    style={{ backgroundColor: c }}
-                    className={`w-6 h-6 rounded-md border ${
-                      (node.accentColor || '#2563EB').toLowerCase() === c.toLowerCase()
-                        ? 'ring-2 ring-offset-1 ring-blue-500 border-white'
-                        : 'border-transparent'
-                    }`}
+            {!isTextNode && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Aksen Kartu &amp; Cabang
+                  </span>
+                  <input
+                    type="color"
+                    value={node.accentColor || '#2563EB'}
+                    onChange={(e) => onUpdateNode(node.id, { accentColor: e.target.value })}
+                    className="w-6 h-5 cursor-pointer rounded border-0 bg-transparent"
+                    title="Pilih Warna Aksen Kustom"
                   />
-                ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ACCENT_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => onUpdateNode(node.id, { accentColor: c })}
+                      style={{ backgroundColor: c }}
+                      className={`w-6 h-6 rounded-md border ${
+                        (node.accentColor || '#2563EB').toLowerCase() === c.toLowerCase()
+                          ? 'ring-2 ring-offset-1 ring-blue-500 border-white'
+                          : 'border-transparent'
+                      }`}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </>
       )}
@@ -998,7 +1035,7 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           <div className="fixed top-[120px] left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)]">
             <SymbolPopover
               activeSymbols={node.symbols}
-              activeTextTarget={activeTextTarget}
+              activeTextTarget={effectiveTarget}
               onToggleNodeSymbol={handleToggleSymbol}
               onClearNodeSymbols={handleClearSymbols}
               onInsertIntoText={handleInsertIntoText}

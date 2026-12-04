@@ -317,27 +317,36 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
 
         {/* Nodes */}
         {visibleNodes.map((n) => {
-          const info = nodeMap.get(n.id)!;
-          const x = n.x * bounds.scale + bounds.offsetX;
-          const y = n.y * bounds.scale + bounds.offsetY;
-          const w = Math.max(4, n.width * bounds.scale);
-          const h = Math.max(3, info.h * bounds.scale);
-          const isSelected = n.id === selectedNodeId;
+            const info = nodeMap.get(n.id)!;
+            const x = n.x * bounds.scale + bounds.offsetX;
+            const y = n.y * bounds.scale + bounds.offsetY;
+            const w = Math.max(4, n.width * bounds.scale);
+            const h = Math.max(3, info.h * bounds.scale);
+            const isSelected = n.id === selectedNodeId;
+            const isTextItem = n.kind === 'text';
+            const fillColor = isSelected
+              ? n.accentColor || '#2563EB'
+              : isTextItem && (!n.surfaceColor || n.surfaceColor === 'transparent')
+              ? darkMode
+                ? 'rgba(148, 163, 184, 0.24)'
+                : 'rgba(15, 23, 42, 0.12)'
+              : n.surfaceColor || '#FFFFFF';
 
-          return (
-            <rect
-              key={n.id}
-              x={x}
-              y={y}
-              width={w}
-              height={h}
-              rx={1.5}
-              fill={isSelected ? n.accentColor || '#2563EB' : n.surfaceColor || '#FFFFFF'}
-              stroke={n.accentColor || '#64748B'}
-              strokeWidth={isSelected ? 1.4 : 0.9}
-            />
-          );
-        })}
+            return (
+              <rect
+                key={n.id}
+                x={x}
+                y={y}
+                width={w}
+                height={h}
+                rx={1.5}
+                fill={fillColor}
+                stroke={isTextItem ? (isSelected ? '#2563EB' : darkMode ? '#64748B' : '#94A3B8') : n.accentColor || '#64748B'}
+                strokeDasharray={isTextItem ? '1.5 1.5' : undefined}
+                strokeWidth={isSelected ? 1.4 : 0.9}
+              />
+            );
+          })}
 
         {/* Active Viewport Highlight */}
         <rect

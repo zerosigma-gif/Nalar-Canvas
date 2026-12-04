@@ -240,14 +240,15 @@ export function createDefaultTable(): DynamicTableData {
 }
 
 export function createBlankNode(partial: Partial<CanvasNode> = {}): CanvasNode {
+  const isTextNode = partial.kind === 'text';
   return {
     id: partial.id ?? `node-${crypto.randomUUID().slice(0, 8)}`,
     parentId: partial.parentId ?? null,
     kind: partial.kind ?? 'topic',
     x: partial.x ?? 0,
     y: partial.y ?? 0,
-    width: partial.width ?? 248,
-    title: partial.title ?? 'Ide Baru',
+    width: partial.width ?? (isTextNode ? 260 : 248),
+    title: partial.title ?? (isTextNode ? '' : 'Ide Baru'),
     body: partial.body ?? '',
     symbols: partial.symbols ?? [],
     tags: partial.tags ?? [],
@@ -261,7 +262,7 @@ export function createBlankNode(partial: Partial<CanvasNode> = {}): CanvasNode {
       ...DEFAULT_BODY_STYLE,
       ...(partial.bodyStyle ?? {}),
     },
-    surfaceColor: partial.surfaceColor ?? '#FFFFFF',
+    surfaceColor: partial.surfaceColor ?? (isTextNode ? 'transparent' : '#FFFFFF'),
     accentColor: partial.accentColor ?? '#2563EB',
     collapsed: partial.collapsed ?? false,
     table: partial.table ?? null,

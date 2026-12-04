@@ -64,8 +64,17 @@ import {
   FRAME_COLOR_PRESETS,
 } from './utils/templates';
 import {
+  alignTextNodeInFrame,
+  clampTextNodeWidthWithSiblings,
   computeFitBoundsForNodes,
+  doRectsOverlap,
+  findEnclosingFrame,
+  FRAME_NODE_GAP,
   getGroupedNodesInFrame,
+  getVisibleFrames,
+  isNodeInsideFrame,
+  resolveNonOverlappingNodeAgainstTexts,
+  resolveNonOverlappingTextSlotInFrame,
 } from './utils/frameGrouping';
 import {
   buildPresentationOrder,
@@ -79,6 +88,128 @@ const ROOM_ID_ALPHANUM =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 const OWNER_TOKEN_STORAGE_PREFIX = 'nalarcanvas:owner:';
 const inMemoryOwnerTokens = new Map<string, string>();
+
+function reconcileFrameTextNodesPure(
+  prevFrame: CanvasFrame,
+  targetFrame: CanvasFrame,
+  nodes: CanvasNode[],
+  nextExpanded: CanvasFrame[]
+): { nodes: CanvasNode[]; frameHeight: number } {
+  const isOwnedByTargetFrame = (n: CanvasNode, checkFrame: CanvasFrame): boolean => {
+    if (!isNodeInsideFrame(n, checkFrame)) return false;
+    const directOwner = findEnclosingFrame(n, nextExpanded);
+    if (
+      directOwner &&
+      directOwner.id !== targetFrame.id &&
+      directOwner.width * directOwner.height < targetFrame.width * targetFrame.height
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const placedSiblings: CanvasNode[] = nodes.filter(
+    (n) =>
+      n.kind !== 'text' &&
+      (isOwnedByTargetFrame(n, targetFrame) || isOwnedByTargetFrame(n, prevFrame))
+  );
+  const textNodes = nodes
+    .filter((n) => n.kind === 'text' && isOwnedByTargetFrame(n, prevFrame))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+
+  if (textNodes.length === 0) {
+    return { nodes, frameHeight: targetFrame.height };
+  }
+
+  let workingFrame = { ...targetFrame };
+  const updatedMap = new Map<string, CanvasNode>();
+
+  for (const tn of textNodes) {
+    const aligned = alignTextNodeInFrame(tn, workingFrame, { prevFrame });
+    const slot = resolveNonOverlappingTextSlotInFrame({
+      node: { ...tn, x: aligned.x, y: aligned.y, width: aligned.width },
+      desiredX: aligned.x,
+      desiredY: aligned.y,
+      frame: workingFrame,
+      siblingNodes: placedSiblings,
+      allowFrameExpand: true,
+    });
+    if (slot.expandedFrameHeight) {
+      workingFrame = {
+        ...workingFrame,
+        height: Math.max(workingFrame.height, slot.expandedFrameHeight),
+      };
+    }
+    const updatedNode: CanvasNode = {
+      ...tn,
+      x: slot.x,
+      y: slot.y,
+      width: slot.width,
+    };
+    updatedMap.set(tn.id, updatedNode);
+    placedSiblings.push(updatedNode);
+  }
+
+  return {
+    nodes: nodes.map((n) => updatedMap.get(n.id) ?? n),
+    frameHeight: workingFrame.height,
+  };
+}
+
+function appendRegularNodeSafely(
+  prev: BoardDocument,
+  draftNode: CanvasNode
+): { nodes: CanvasNode[]; frames: CanvasFrame[] | undefined } {
+  const activeExpanded = getVisibleFrames(prev.frames ?? []).filter((f) => !f.collapsed);
+  const allTextNodes = prev.nodes.filter((n) => n.kind === 'text');
+  if (allTextNodes.length === 0) {
+    return { nodes: [...prev.nodes, draftNode], frames: prev.frames };
+  }
+
+  const hit = findEnclosingFrame(draftNode, activeExpanded);
+  const frameSiblings = hit ? getGroupedNodesInFrame(hit, prev.nodes) : [];
+  const slot = resolveNonOverlappingNodeAgainstTexts({
+    node: draftNode,
+    desiredX: draftNode.x,
+    desiredY: draftNode.y,
+    frame: hit,
+    allTextNodes,
+    frameSiblings,
+  });
+
+  if (slot.resolved) {
+    const placed = { ...draftNode, x: slot.x, y: slot.y };
+    return { nodes: [...prev.nodes, placed], frames: prev.frames };
+  }
+
+  if (hit) {
+    const combinedNodes = [...prev.nodes, draftNode];
+    const reconciled = reconcileFrameTextNodesPure(hit, hit, combinedNodes, activeExpanded);
+    const nextFrames =
+      reconciled.frameHeight > hit.height
+        ? (prev.frames ?? []).map((f) =>
+            f.id === hit.id ? { ...f, height: reconciled.frameHeight } : f
+          )
+        : prev.frames;
+    return { nodes: reconciled.nodes, frames: nextFrames };
+  }
+
+  const myH = estimateNodeHeight(draftNode);
+  const touching = allTextNodes.filter((t) =>
+    doRectsOverlap(
+      { x: draftNode.x, y: draftNode.y, width: draftNode.width || 248, height: myH },
+      { x: t.x, y: t.y, width: t.width || 240, height: estimateNodeHeight(t) }
+    )
+  );
+  const safeY =
+    touching.length > 0
+      ? Math.round(
+          Math.max(...touching.map((t) => t.y + estimateNodeHeight(t))) + FRAME_NODE_GAP
+        )
+      : draftNode.y;
+  const placed = { ...draftNode, y: safeY };
+  return { nodes: [...prev.nodes, placed], frames: prev.frames };
+}
 
 function generateRandomRoomId(): string {
   const chars: string[] = [];
@@ -213,12 +344,14 @@ export default function App() {
     useState<ActiveTextSelection | null>(null);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [autoOrganize, setAutoOrganize] = useState<boolean>(false);
+  const [autoEditNodeId, setAutoEditNodeId] = useState<string | null>(null);
   const autoOrganizeRef = useRef(autoOrganize);
   autoOrganizeRef.current = autoOrganize;
   const edgeColorHistoryTimerRef = useRef<number | null>(null);
   const frameEditHistoryTimerRef = useRef<number | null>(null);
   const autoResizeOrganizeTimerRef = useRef<number | null>(null);
   const frameDragOriginBoardRef = useRef<BoardDocument | null>(null);
+  const nodeResizeOriginBoardRef = useRef<BoardDocument | null>(null);
 
   // Modals
   const [showTemplates, setShowTemplates] = useState(false);
@@ -909,13 +1042,192 @@ export default function App() {
       y: center.y + jitterY,
       title: 'Gagasan Baru',
     });
-    commitBoardChange((prev) => ({
-      ...prev,
-      nodes: [...prev.nodes, node],
-    }));
+    commitBoardChange((prev) => {
+      const safe = appendRegularNodeSafely(prev, node);
+      return {
+        ...prev,
+        frames: safe.frames,
+        nodes: safe.nodes,
+      };
+    });
     setSelectedNodeId(node.id);
     setTool('select');
   }, [commitBoardChange, getViewportCenterWorld]);
+
+  const handleAddTextNode = useCallback(() => {
+    const w = window.innerWidth;
+    const isMobile = w < 768;
+    const h = Math.max(200, window.innerHeight - 56 - (isMobile ? 68 : 72));
+    const viewLeft = (0 - pan.x) / zoom;
+    const viewRight = (w - pan.x) / zoom;
+    const viewTop = (0 - pan.y) / zoom;
+    const viewBottom = (h - pan.y) / zoom;
+    const viewCenterX = (viewLeft + viewRight) / 2;
+    const viewCenterY = (viewTop + viewBottom) / 2;
+
+    const frames = boardRef.current.frames ?? [];
+    const visibleExpandedFrames = getVisibleFrames(frames).filter((f) => !f.collapsed);
+
+    let targetFrame: CanvasFrame | null = null;
+    if (selectedFrameId) {
+      targetFrame = visibleExpandedFrames.find((f) => f.id === selectedFrameId) ?? null;
+    }
+    if (!targetFrame && selectedNodeId) {
+      const selNode = boardRef.current.nodes.find((n) => n.id === selectedNodeId);
+      if (selNode) {
+        targetFrame = findEnclosingFrame(selNode, visibleExpandedFrames);
+      }
+    }
+    if (!targetFrame && visibleExpandedFrames.length > 0) {
+      const containingCenter = visibleExpandedFrames
+        .filter(
+          (f) =>
+            viewCenterX >= f.x &&
+            viewCenterX <= f.x + f.width &&
+            viewCenterY >= f.y &&
+            viewCenterY <= f.y + f.height
+        )
+        .sort((a, b) => a.width * a.height - b.width * b.height);
+      if (containingCenter.length > 0) {
+        targetFrame = containingCenter[0];
+      } else {
+        const overlappingViewport = visibleExpandedFrames
+          .filter(
+            (f) =>
+              f.x < viewRight &&
+              f.x + f.width > viewLeft &&
+              f.y < viewBottom &&
+              f.y + f.height > viewTop
+          )
+          .sort((a, b) => a.width * a.height - b.width * b.height);
+        if (overlappingViewport.length > 0) {
+          targetFrame = overlappingViewport[0];
+        }
+      }
+    }
+
+    if (!targetFrame) {
+      if (frames.length === 0) {
+        showToast(
+          'Fitur Input Teks tidak bisa diterapkan di luar frame. Buat frame terlebih dahulu (tekan F).',
+          3600
+        );
+      } else if (
+        selectedFrameId &&
+        frames.some((f) => f.id === selectedFrameId && f.collapsed)
+      ) {
+        showToast(
+          'Fitur Input Teks tidak bisa diterapkan pada frame yang terlipat. Bentangkan frame terlebih dahulu.',
+          3600
+        );
+      } else if (visibleExpandedFrames.length === 0) {
+        showToast(
+          'Fitur Input Teks tidak bisa diterapkan di luar frame. Bentangkan frame yang terlipat terlebih dahulu.',
+          3600
+        );
+      } else {
+        showToast(
+          'Fitur Input Teks tidak bisa diterapkan di luar frame. Pilih frame atau arahkan kanvas ke dalam isi frame.',
+          3600
+        );
+      }
+      return;
+    }
+
+    const grouped = getGroupedNodesInFrame(targetFrame, boardRef.current.nodes);
+    const cardNodes = grouped
+      .filter((n) => n.kind !== 'text')
+      .sort((a, b) => a.y - b.y || a.x - b.x);
+    const existingTexts = grouped
+      .filter((n) => n.kind === 'text')
+      .sort((a, b) => a.y - b.y || a.x - b.x);
+
+    const selectedAnchor =
+      selectedNodeId ? grouped.find((n) => n.id === selectedNodeId) ?? null : null;
+    const anchorNode = selectedAnchor ?? cardNodes[0] ?? existingTexts[0] ?? null;
+
+    const baseStyle = {
+      fontFamily: 'Plus Jakarta Sans' as const,
+      fontSize: 15,
+      bold: false,
+      italic: false,
+      underline: false,
+      color: darkMode ? '#F8FAFC' : '#0F172A',
+      align: 'left' as const,
+    };
+
+    const defaultWidth = anchorNode
+      ? Math.max(120, Math.min(340, anchorNode.width || 248))
+      : Math.max(120, Math.min(340, Math.round(targetFrame.width - 32)));
+    const desiredX = anchorNode
+      ? anchorNode.x
+      : Math.round(targetFrame.x + 16);
+    const desiredY = anchorNode
+      ? Math.round(anchorNode.y + estimateNodeHeight(anchorNode) + 10)
+      : Math.round(targetFrame.y + 48);
+
+    const slot = resolveNonOverlappingTextSlotInFrame({
+      node: {
+        id: '__new_text__',
+        kind: 'text',
+        x: desiredX,
+        y: desiredY,
+        width: defaultWidth,
+        title: '',
+        body: '',
+        style: baseStyle,
+        symbols: [],
+        tags: [],
+        customAttributes: [],
+        media: null,
+        table: null,
+        timestampStamp: null,
+      },
+      desiredX,
+      desiredY,
+      frame: targetFrame,
+      siblingNodes: grouped,
+      anchorNode,
+      preferAlignToAnchor: Boolean(anchorNode),
+      allowFrameExpand: true,
+    });
+
+    const node = createBlankNode({
+      kind: 'text',
+      x: slot.x,
+      y: slot.y,
+      width: slot.width,
+      title: '',
+      surfaceColor: 'transparent',
+      style: baseStyle,
+    });
+    const targetFrameId = targetFrame.id;
+    commitBoardChange((prev) => ({
+      ...prev,
+      frames: slot.expandedFrameHeight
+        ? (prev.frames ?? []).map((f) =>
+            f.id === targetFrameId
+              ? { ...f, height: Math.max(f.height, slot.expandedFrameHeight!) }
+              : f
+          )
+        : prev.frames,
+      nodes: [...prev.nodes, node],
+    }));
+    setSelectedNodeId(node.id);
+    setSelectedFrameId(null);
+    setSelectedEdgeId(null);
+    setAutoEditNodeId(node.id);
+    setTool('select');
+  }, [
+    commitBoardChange,
+    darkMode,
+    pan.x,
+    pan.y,
+    selectedFrameId,
+    selectedNodeId,
+    showToast,
+    zoom,
+  ]);
 
   const handleSpawnChild = useCallback(
     (parentId: string) => {
@@ -991,11 +1303,17 @@ export default function App() {
 
       commitBoardChange(
         (prev) => {
+          const baseNodes = prev.nodes.map((n) =>
+            n.id === parent.id ? { ...n, collapsed: false } : n
+          );
+          const safe = appendRegularNodeSafely(
+            { ...prev, nodes: baseNodes },
+            child
+          );
           const next = {
             ...prev,
-            nodes: prev.nodes
-              .map((n) => (n.id === parent.id ? { ...n, collapsed: false } : n))
-              .concat(child),
+            frames: safe.frames,
+            nodes: safe.nodes,
             edges: [...prev.edges, edge],
           };
           return prev.templateId === 'timeframe'
@@ -1022,10 +1340,14 @@ export default function App() {
       surfaceColor: '#FFFBEB',
       table: createDefaultTable(),
     });
-    commitBoardChange((prev) => ({
-      ...prev,
-      nodes: [...prev.nodes, node],
-    }));
+    commitBoardChange((prev) => {
+      const safe = appendRegularNodeSafely(prev, node);
+      return {
+        ...prev,
+        frames: safe.frames,
+        nodes: safe.nodes,
+      };
+    });
     setSelectedNodeId(node.id);
   }, [commitBoardChange, getViewportCenterWorld]);
 
@@ -1043,9 +1365,11 @@ export default function App() {
       timestampStamp: formatStamp(new Date(), 'full'),
     });
     commitBoardChange((prev) => {
+      const safe = appendRegularNodeSafely(prev, node);
       const next = {
         ...prev,
-        nodes: [...prev.nodes, node],
+        frames: safe.frames,
+        nodes: safe.nodes,
       };
       return prev.templateId === 'timeframe'
         ? organizeBoardByTemplate(next, 'timeframe')
@@ -1057,10 +1381,78 @@ export default function App() {
   const handleMoveNode = useCallback(
     (nodeId: string, x: number, y: number, commit = false) => {
       if (commit) {
+        const target = boardRef.current.nodes.find((n) => n.id === nodeId);
+        let finalX = x;
+        let finalY = y;
+        let finalWidth = target?.width;
+        if (target?.kind === 'text') {
+          const activeExpanded = getVisibleFrames(boardRef.current.frames ?? []).filter(
+            (f) => !f.collapsed
+          );
+          const hit = findEnclosingFrame({ ...target, x, y }, activeExpanded);
+          if (!hit) {
+            showToast('Fitur Input Teks tidak bisa diterapkan di luar frame.', 3400);
+            return;
+          }
+          const siblings = getGroupedNodesInFrame(hit, boardRef.current.nodes).filter(
+            (n) => n.id !== target.id
+          );
+          const slot = resolveNonOverlappingTextSlotInFrame({
+            node: target,
+            desiredX: x,
+            desiredY: y,
+            frame: hit,
+            siblingNodes: siblings,
+            allowFrameExpand: false,
+          });
+          if (!slot.resolved) {
+            showToast('Input Teks tidak boleh tumpang tindih dengan node lain.', 3400);
+            return;
+          }
+          finalX = slot.x;
+          finalY = slot.y;
+          finalWidth = slot.width;
+        } else if (target) {
+          const activeExpanded = getVisibleFrames(boardRef.current.frames ?? []).filter(
+            (f) => !f.collapsed
+          );
+          const hit = findEnclosingFrame({ ...target, x, y }, activeExpanded);
+          const allTextNodes = boardRef.current.nodes.filter((n) => n.kind === 'text');
+          if (allTextNodes.length > 0) {
+            const frameSiblings = hit
+              ? getGroupedNodesInFrame(hit, boardRef.current.nodes).filter(
+                  (n) => n.id !== target.id
+                )
+              : [];
+            const slot = resolveNonOverlappingNodeAgainstTexts({
+              node: target,
+              desiredX: x,
+              desiredY: y,
+              frame: hit,
+              allTextNodes,
+              frameSiblings,
+            });
+            if (!slot.resolved) {
+              showToast('Posisi node dan Input Teks tidak boleh tumpang tindih.', 3400);
+              return;
+            }
+            finalX = slot.x;
+            finalY = slot.y;
+          }
+        }
         commitBoardChange(
           (prev) => ({
             ...prev,
-            nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, x, y } : n)),
+            nodes: prev.nodes.map((n) =>
+              n.id === nodeId
+                ? {
+                    ...n,
+                    x: finalX,
+                    y: finalY,
+                    ...(finalWidth !== undefined ? { width: finalWidth } : {}),
+                  }
+                : n
+            ),
           }),
           false
         );
@@ -1075,7 +1467,75 @@ export default function App() {
         });
       }
     },
-    [commitBoardChange, scheduleBoardSync]
+    [commitBoardChange, scheduleBoardSync, showToast]
+  );
+
+  const handleResizeNode = useCallback(
+    (nodeId: string, width: number, commit = false) => {
+      const resolveWidth = (prev: BoardDocument): number => {
+        const target = prev.nodes.find((n) => n.id === nodeId);
+        if (!target) return width;
+        const activeExpanded = getVisibleFrames(prev.frames ?? []).filter((f) => !f.collapsed);
+        const enclosing = findEnclosingFrame(target, activeExpanded);
+        if (target.kind === 'text') {
+          if (!enclosing) return width;
+          const siblings = getGroupedNodesInFrame(enclosing, prev.nodes).filter(
+            (n) => n.id !== target.id
+          );
+          return clampTextNodeWidthWithSiblings(target, width, enclosing, siblings);
+        }
+        if (enclosing) {
+          const textSiblings = getGroupedNodesInFrame(enclosing, prev.nodes).filter(
+            (n) => n.kind === 'text' && n.id !== target.id
+          );
+          if (textSiblings.length > 0) {
+            return Math.max(
+              180,
+              clampTextNodeWidthWithSiblings(target, width, enclosing, textSiblings)
+            );
+          }
+        }
+        return width;
+      };
+
+      if (!commit) {
+        if (!nodeResizeOriginBoardRef.current) {
+          nodeResizeOriginBoardRef.current = boardRef.current;
+        }
+        setBoard((prev) => {
+          const nextWidth = resolveWidth(prev);
+          const next: BoardDocument = {
+            ...prev,
+            nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, width: nextWidth } : n)),
+            updatedAt: Date.now(),
+          };
+          scheduleBoardSync(next);
+          return next;
+        });
+        return;
+      }
+
+      const originSnapshot = nodeResizeOriginBoardRef.current;
+      nodeResizeOriginBoardRef.current = null;
+      setBoard((prev) => {
+        const nextWidth = resolveWidth(prev);
+        let next: BoardDocument = {
+          ...prev,
+          nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, width: nextWidth } : n)),
+          updatedAt: Date.now(),
+        };
+        if (autoOrganizeRef.current) {
+          next = organizeBoardByTemplate(next);
+        }
+        if (originSnapshot) {
+          setPast((p) => [...p.slice(-39), originSnapshot]);
+          setFuture([]);
+        }
+        scheduleBoardSync(next);
+        return next;
+      });
+    },
+    [scheduleBoardSync]
   );
 
   const handleUpdateNode = useCallback(
@@ -1097,7 +1557,86 @@ export default function App() {
         patch.style !== undefined;
       commitBoardChange(
         (prev) => {
-          let nextNodes = prev.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n));
+          const activeExpanded = getVisibleFrames(prev.frames ?? []).filter((f) => !f.collapsed);
+          let expandedFrameUpdate: { id: string; height: number } | null = null;
+          let nextNodes = prev.nodes.map((n) => {
+            if (n.id !== nodeId) return n;
+            const merged: CanvasNode = { ...n, ...patch };
+            if (merged.kind === 'text') {
+              const enclosing =
+                findEnclosingFrame(n, activeExpanded) ?? findEnclosingFrame(merged, activeExpanded);
+              if (enclosing) {
+                const alignmentChanged = Boolean(
+                  patch.style?.align !== undefined && patch.style.align !== n.style.align
+                );
+                const aligned = alignTextNodeInFrame(merged, enclosing, { alignmentChanged });
+                const siblings = getGroupedNodesInFrame(enclosing, prev.nodes).filter(
+                  (s) => s.id !== merged.id
+                );
+                const slot = resolveNonOverlappingTextSlotInFrame({
+                  node: {
+                    ...merged,
+                    x: aligned.x,
+                    y: aligned.y,
+                    width: aligned.width,
+                  },
+                  desiredX: aligned.x,
+                  desiredY: aligned.y,
+                  frame: enclosing,
+                  siblingNodes: siblings,
+                  allowFrameExpand: true,
+                });
+                if (slot.expandedFrameHeight) {
+                  expandedFrameUpdate = {
+                    id: enclosing.id,
+                    height: Math.max(enclosing.height, slot.expandedFrameHeight),
+                  };
+                }
+                return {
+                  ...merged,
+                  x: slot.x,
+                  y: slot.y,
+                  width: slot.width,
+                };
+              }
+            }
+            return merged;
+          });
+          let nextFrames = expandedFrameUpdate
+            ? (prev.frames ?? []).map((f) =>
+                f.id === expandedFrameUpdate!.id
+                  ? { ...f, height: Math.max(f.height, expandedFrameUpdate!.height) }
+                  : f
+              )
+            : prev.frames;
+
+          // If a regular card inside an expanded frame changed size/content, reflow sibling Input Teks to prevent overlap
+          const updatedTarget = nextNodes.find((n) => n.id === nodeId);
+          if (updatedTarget && updatedTarget.kind !== 'text') {
+            const origTarget = prev.nodes.find((n) => n.id === nodeId);
+            const targetFrame =
+              findEnclosingFrame(updatedTarget, activeExpanded) ??
+              (origTarget ? findEnclosingFrame(origTarget, activeExpanded) : null);
+            if (targetFrame) {
+              const hasTexts = getGroupedNodesInFrame(targetFrame, nextNodes).some(
+                (s) => s.kind === 'text'
+              );
+              if (hasTexts) {
+                const reconciled = reconcileFrameTextNodesPure(
+                  targetFrame,
+                  targetFrame,
+                  nextNodes,
+                  activeExpanded
+                );
+                nextNodes = reconciled.nodes;
+                if (reconciled.frameHeight > targetFrame.height) {
+                  nextFrames = (nextFrames ?? []).map((f) =>
+                    f.id === targetFrame.id ? { ...f, height: reconciled.frameHeight } : f
+                  );
+                }
+              }
+            }
+          }
           let nextEdges = prev.edges;
 
           if (typeof patch.accentColor === 'string') {
@@ -1161,6 +1700,7 @@ export default function App() {
 
           const updated = {
             ...prev,
+            frames: nextFrames,
             nodes: nextNodes,
             edges: nextEdges,
           };
@@ -1198,20 +1738,75 @@ export default function App() {
     (nodeId: string) => {
       const target = boardRef.current.nodes.find((n) => n.id === nodeId);
       if (!target) return;
+
+      let copyX = target.x + 36;
+      let copyY = target.y + 36;
+      let copyWidth = target.width;
+      let expandedFrameUpdate: { id: string; height: number } | null = null;
+
+      if (target.kind === 'text') {
+        const activeExpanded = getVisibleFrames(boardRef.current.frames ?? []).filter(
+          (f) => !f.collapsed
+        );
+        const enclosing = findEnclosingFrame(target, activeExpanded);
+        if (!enclosing) {
+          showToast('Fitur Input Teks tidak bisa diterapkan di luar frame.', 3400);
+          return;
+        }
+        const siblings = getGroupedNodesInFrame(enclosing, boardRef.current.nodes);
+        const slot = resolveNonOverlappingTextSlotInFrame({
+          node: { ...target, id: '__dup_text__' },
+          desiredX: target.x,
+          desiredY: target.y + estimateNodeHeight(target) + 10,
+          frame: enclosing,
+          siblingNodes: siblings,
+          anchorNode: target,
+          preferAlignToAnchor: true,
+          allowFrameExpand: true,
+        });
+        copyX = slot.x;
+        copyY = slot.y;
+        copyWidth = slot.width;
+        if (slot.expandedFrameHeight) {
+          expandedFrameUpdate = {
+            id: enclosing.id,
+            height: Math.max(enclosing.height, slot.expandedFrameHeight),
+          };
+        }
+      }
+
       const copy: CanvasNode = {
         ...structuredClone(target),
         id: `node-${crypto.randomUUID().slice(0, 8)}`,
-        x: target.x + 36,
-        y: target.y + 36,
-        title: `${target.title} (Salinan)`,
+        x: copyX,
+        y: copyY,
+        width: copyWidth,
+        title: target.title ? `${target.title} (Salinan)` : '',
       };
-      commitBoardChange((prev) => ({
-        ...prev,
-        nodes: [...prev.nodes, copy],
-      }));
+      commitBoardChange((prev) => {
+        if (target.kind !== 'text') {
+          const safe = appendRegularNodeSafely(prev, copy);
+          return {
+            ...prev,
+            frames: safe.frames,
+            nodes: safe.nodes,
+          };
+        }
+        return {
+          ...prev,
+          frames: expandedFrameUpdate
+            ? (prev.frames ?? []).map((f) =>
+                f.id === expandedFrameUpdate!.id
+                  ? { ...f, height: Math.max(f.height, expandedFrameUpdate!.height) }
+                  : f
+              )
+            : prev.frames,
+          nodes: [...prev.nodes, copy],
+        };
+      });
       setSelectedNodeId(copy.id);
     },
-    [commitBoardChange]
+    [commitBoardChange, showToast]
   );
 
   const handleDeleteNode = useCallback(
@@ -1478,20 +2073,57 @@ export default function App() {
     [scheduleBoardSync]
   );
 
+  const reconcileFrameTextNodes = useCallback(
+    (
+      prevFrame: CanvasFrame,
+      targetFrame: CanvasFrame,
+      nodes: CanvasNode[],
+      nextExpanded: CanvasFrame[]
+    ): { nodes: CanvasNode[]; frameHeight: number } =>
+      reconcileFrameTextNodesPure(prevFrame, targetFrame, nodes, nextExpanded),
+    []
+  );
+
   const handleResizeFrame = useCallback(
     (frameId: string, width: number, height: number, commit = false) => {
+      const applyFrameResize = (prev: BoardDocument): BoardDocument => {
+        const prevFrame = (prev.frames ?? []).find((f) => f.id === frameId);
+        let nextFrames = (prev.frames ?? []).map((f) =>
+          f.id === frameId ? { ...f, width, height } : f
+        );
+        const resizedFrame = nextFrames.find((f) => f.id === frameId);
+        const nextExpanded = getVisibleFrames(nextFrames).filter((f) => !f.collapsed);
+
+        let nextNodes = prev.nodes;
+        if (prevFrame && resizedFrame && !resizedFrame.collapsed) {
+          const reconciled = reconcileFrameTextNodes(
+            prevFrame,
+            resizedFrame,
+            prev.nodes,
+            nextExpanded
+          );
+          nextNodes = reconciled.nodes;
+          if (reconciled.frameHeight > resizedFrame.height) {
+            nextFrames = nextFrames.map((f) =>
+              f.id === frameId ? { ...f, height: reconciled.frameHeight } : f
+            );
+          }
+        }
+
+        return {
+          ...prev,
+          frames: nextFrames,
+          nodes: nextNodes,
+          updatedAt: Date.now(),
+        };
+      };
+
       if (!commit) {
         if (!frameDragOriginBoardRef.current) {
           frameDragOriginBoardRef.current = boardRef.current;
         }
         setBoard((prev) => {
-          const next: BoardDocument = {
-            ...prev,
-            frames: (prev.frames ?? []).map((f) =>
-              f.id === frameId ? { ...f, width, height } : f
-            ),
-            updatedAt: Date.now(),
-          };
+          const next = applyFrameResize(prev);
           scheduleBoardSync(next);
           return next;
         });
@@ -1501,13 +2133,7 @@ export default function App() {
       const originSnapshot = frameDragOriginBoardRef.current;
       frameDragOriginBoardRef.current = null;
       setBoard((prev) => {
-        const next: BoardDocument = {
-          ...prev,
-          frames: (prev.frames ?? []).map((f) =>
-            f.id === frameId ? { ...f, width, height } : f
-          ),
-          updatedAt: Date.now(),
-        };
+        const next = applyFrameResize(prev);
         if (originSnapshot) {
           setPast((p) => [...p.slice(-39), originSnapshot]);
           setFuture([]);
@@ -1516,7 +2142,7 @@ export default function App() {
         return next;
       });
     },
-    [scheduleBoardSync]
+    [reconcileFrameTextNodes, scheduleBoardSync]
   );
 
   const handleUpdateFrame = useCallback(
@@ -1538,16 +2164,46 @@ export default function App() {
       }
 
       commitBoardChange(
-        (prev) => ({
-          ...prev,
-          frames: (prev.frames ?? []).map((f) =>
+        (prev) => {
+          const prevFrame = (prev.frames ?? []).find((f) => f.id === frameId);
+          let nextFrames = (prev.frames ?? []).map((f) =>
             f.id === frameId ? { ...f, ...patch } : f
-          ),
-        }),
+          );
+          const updatedFrame = nextFrames.find((f) => f.id === frameId);
+          const geometryChanged =
+            patch.x !== undefined ||
+            patch.y !== undefined ||
+            patch.width !== undefined ||
+            patch.height !== undefined ||
+            patch.collapsed === false;
+          const nextExpanded = getVisibleFrames(nextFrames).filter((f) => !f.collapsed);
+
+          let nextNodes = prev.nodes;
+          if (geometryChanged && prevFrame && updatedFrame && !updatedFrame.collapsed) {
+            const reconciled = reconcileFrameTextNodes(
+              prevFrame,
+              updatedFrame,
+              prev.nodes,
+              nextExpanded
+            );
+            nextNodes = reconciled.nodes;
+            if (reconciled.frameHeight > updatedFrame.height) {
+              nextFrames = nextFrames.map((f) =>
+                f.id === frameId ? { ...f, height: reconciled.frameHeight } : f
+              );
+            }
+          }
+
+          return {
+            ...prev,
+            frames: nextFrames,
+            nodes: nextNodes,
+          };
+        },
         shouldRecordHistory
       );
     },
-    [commitBoardChange]
+    [commitBoardChange, reconcileFrameTextNodes]
   );
 
   const handleFitFrameToNodes = useCallback(
@@ -1560,27 +2216,91 @@ export default function App() {
         showToast('Belum ada node di dalam frame ini.');
         return;
       }
-      commitBoardChange((prev) => ({
-        ...prev,
-        frames: (prev.frames ?? []).map((f) =>
+      commitBoardChange((prev) => {
+        const prevFrame = (prev.frames ?? []).find((f) => f.id === frameId);
+        let nextFrames = (prev.frames ?? []).map((f) =>
           f.id === frameId ? { ...f, ...fitted } : f
-        ),
-      }));
+        );
+        const fittedFrame = nextFrames.find((f) => f.id === frameId);
+        const nextExpanded = getVisibleFrames(nextFrames).filter((f) => !f.collapsed);
+        let nextNodes = prev.nodes;
+        if (prevFrame && fittedFrame && !fittedFrame.collapsed) {
+          const reconciled = reconcileFrameTextNodes(
+            prevFrame,
+            fittedFrame,
+            prev.nodes,
+            nextExpanded
+          );
+          nextNodes = reconciled.nodes;
+          if (reconciled.frameHeight > fittedFrame.height) {
+            nextFrames = nextFrames.map((f) =>
+              f.id === frameId ? { ...f, height: reconciled.frameHeight } : f
+            );
+          }
+        }
+
+        return {
+          ...prev,
+          frames: nextFrames,
+          nodes: nextNodes,
+        };
+      });
       showToast(`Ukuran frame disesuaikan dengan ${grouped.length} node.`);
     },
-    [commitBoardChange, showToast]
+    [commitBoardChange, reconcileFrameTextNodes, showToast]
   );
 
   const handleDeleteFrame = useCallback(
     (frameId: string) => {
-      commitBoardChange((prev) => ({
-        ...prev,
-        frames: (prev.frames ?? []).filter((f) => f.id !== frameId),
-      }));
+      const currentFrames = boardRef.current.frames ?? [];
+      const deletedFrame = currentFrames.find((f) => f.id === frameId);
+      const remainingExpanded = getVisibleFrames(
+        currentFrames.filter((f) => f.id !== frameId)
+      ).filter((f) => !f.collapsed);
+
+      const orphanedTextIds = new Set<string>();
+      if (deletedFrame) {
+        for (const n of boardRef.current.nodes) {
+          if (
+            n.kind === 'text' &&
+            isNodeInsideFrame(n, deletedFrame) &&
+            !findEnclosingFrame(n, remainingExpanded)
+          ) {
+            orphanedTextIds.add(n.id);
+          }
+        }
+      }
+
+      commitBoardChange((prev) => {
+        const nextFrames = (prev.frames ?? []).filter((f) => f.id !== frameId);
+        if (orphanedTextIds.size === 0) {
+          return {
+            ...prev,
+            frames: nextFrames,
+          };
+        }
+        return {
+          ...prev,
+          frames: nextFrames,
+          nodes: prev.nodes
+            .filter((n) => !orphanedTextIds.has(n.id))
+            .map((n) => (n.parentId && orphanedTextIds.has(n.parentId) ? { ...n, parentId: null } : n)),
+          edges: prev.edges.filter(
+            (e) => !orphanedTextIds.has(e.sourceId) && !orphanedTextIds.has(e.targetId)
+          ),
+        };
+      });
       if (selectedFrameId === frameId) setSelectedFrameId(null);
-      showToast('Frame dihapus (node di dalamnya tetap tersimpan).');
+      if (selectedNodeId && orphanedTextIds.has(selectedNodeId)) {
+        setSelectedNodeId(null);
+      }
+      showToast(
+        orphanedTextIds.size > 0
+          ? 'Frame dihapus (Input Teks di dalamnya ikut terhapus karena hanya berlaku di dalam frame).'
+          : 'Frame dihapus (node di dalamnya tetap tersimpan).'
+      );
     },
-    [commitBoardChange, selectedFrameId, showToast]
+    [commitBoardChange, selectedFrameId, selectedNodeId, showToast]
   );
 
   // Stamp Day & Time handler
@@ -1915,10 +2635,14 @@ export default function App() {
           media,
           accentColor: '#2563EB',
         });
-        commitBoardChange((prev) => ({
-          ...prev,
-          nodes: [...prev.nodes, node],
-        }));
+        commitBoardChange((prev) => {
+          const safe = appendRegularNodeSafely(prev, node);
+          return {
+            ...prev,
+            frames: safe.frames,
+            nodes: safe.nodes,
+          };
+        });
         setSelectedNodeId(node.id);
       } else if (mediaModalNodeId) {
         handleUpdateNode(mediaModalNodeId, { media });
@@ -2040,6 +2764,10 @@ export default function App() {
         e.preventDefault();
         handleAddFloatingNode();
       }
+      if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        handleAddTextNode();
+      }
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         handleAddFrame();
@@ -2076,6 +2804,7 @@ export default function App() {
   }, [
     handleAddFloatingNode,
     handleAddFrame,
+    handleAddTextNode,
     handleDeleteEdge,
     handleDeleteFrame,
     handleDeleteNode,
@@ -2860,6 +3589,7 @@ export default function App() {
             if (t !== 'connect') setConnectSourceId(null);
           }}
           onAddFloatingNode={handleAddFloatingNode}
+          onAddTextNode={handleAddTextNode}
           onAddTableNode={handleAddTableNode}
           onAddMediaNode={() => {
             setPendingMediaNewNode(true);
@@ -2888,6 +3618,7 @@ export default function App() {
           selectedNodeId={selectedNodeId}
           selectedEdgeId={selectedEdgeId}
           selectedFrameId={selectedFrameId}
+          autoEditNodeId={autoEditNodeId}
           connectSourceId={connectSourceId}
           isPresenting={isPresenting}
           tool={tool}
@@ -2903,9 +3634,11 @@ export default function App() {
           onSelectNode={handleSelectNode}
           onSelectEdge={handleSelectEdge}
           onSelectFrame={handleSelectFrame}
+          onClearAutoEdit={() => setAutoEditNodeId(null)}
           onFocusTextTarget={handleFocusTextTarget}
           onTextSelectionChange={setActiveTextSelection}
           onMoveNode={handleMoveNode}
+          onResizeNode={handleResizeNode}
           onUpdateNode={handleUpdateNode}
           onMoveFrame={handleMoveFrame}
           onResizeFrame={handleResizeFrame}
@@ -2919,6 +3652,15 @@ export default function App() {
           onOpenMediaModal={(nid) => {
             setPendingMediaNewNode(false);
             setMediaModalNodeId(nid);
+          }}
+          onTextOutsideFrameAttempt={(reason) => {
+            if (reason === 'overlap') {
+              showToast('Posisi node dan Input Teks tidak boleh tumpang tindih.', 3400);
+            } else if (reason === 'realigned') {
+              showToast('Posisi diselaraskan sejajar agar tidak tumpang tindih.', 2800);
+            } else {
+              showToast('Fitur Input Teks tidak bisa diterapkan di luar frame.', 3400);
+            }
           }}
           onCursorMove={handleCursorMove}
         />

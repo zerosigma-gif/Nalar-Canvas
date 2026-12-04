@@ -30,6 +30,10 @@ interface CanvasNodeCardProps {
   isSelected: boolean;
   isConnectSource: boolean;
   isPresenting?: boolean;
+  darkMode?: boolean;
+  autoEdit?: boolean;
+  outsideFrameWarning?: boolean;
+  dragWarningLabel?: string | null;
   tool: InteractionTool;
   zoom: number;
   childCount: number;
@@ -37,7 +41,9 @@ interface CanvasNodeCardProps {
   onSelect: (nodeId: string, multi?: boolean) => void;
   onFocusTextTarget?: (nodeId: string, target: NodeTextTarget) => void;
   onTextSelectionChange?: (selection: ActiveTextSelection | null) => void;
+  onAutoEditConsumed?: () => void;
   onStartDrag: (e: React.PointerEvent, nodeId: string) => void;
+  onStartResizeWidth?: (e: React.PointerEvent, nodeId: string) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => void;
   onSpawnChild: (parentId: string) => void;
   onConnectClick: (nodeId: string) => void;
@@ -92,13 +98,19 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   isSelected,
   isConnectSource,
   isPresenting = false,
+  darkMode = false,
+  autoEdit = false,
+  outsideFrameWarning = false,
+  dragWarningLabel = null,
   tool,
   childCount,
   remoteSelectors,
   onSelect,
   onFocusTextTarget,
   onTextSelectionChange,
+  onAutoEditConsumed,
   onStartDrag,
+  onStartResizeWidth,
   onUpdateNode,
   onSpawnChild,
   onConnectClick,
@@ -131,6 +143,14 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
   }, [node.media?.url]);
 
   useEffect(() => {
+    if (autoEdit && !isPresenting) {
+      pendingEditTargetRef.current = 'title';
+      setEditing(true);
+      onAutoEditConsumed?.();
+    }
+  }, [autoEdit, isPresenting, onAutoEditConsumed]);
+
+  useEffect(() => {
     if (!isSelected && editing) {
       setEditing(false);
       onTextSelectionChange?.(null);
@@ -145,9 +165,22 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
     }
   }, [editing, onTextSelectionChange]);
 
-  const resolvedBg = node.surfaceColor || '#FFFFFF';
-  const isDarkCard = isDarkHexColor(resolvedBg);
-  const resolvedTextColor = node.style.color || '#0F172A';
+  const isTextNode = node.kind === 'text';
+  const isTransparentSurface =
+    !node.surfaceColor || node.surfaceColor.toLowerCase() === 'transparent';
+  const resolvedBg = isTextNode && isTransparentSurface ? 'transparent' : node.surfaceColor || '#FFFFFF';
+  const isDarkCard = isTextNode && isTransparentSurface ? darkMode : isDarkHexColor(resolvedBg);
+  const rawTextColor = node.style.color || '#0F172A';
+  const resolvedTextColor =
+    isTextNode && isTransparentSurface
+      ? darkMode && rawTextColor.toUpperCase() === '#0F172A'
+        ? '#F1F5F9'
+        : !darkMode &&
+          (rawTextColor.toUpperCase() === '#FFFFFF' ||
+            rawTextColor.toUpperCase() === '#F8FAFC')
+        ? '#0F172A'
+        : rawTextColor
+      : rawTextColor;
   const bodyStyle = resolveBodyStyle(node);
   const resolvedBodyColor = bodyStyle.color || '#475569';
 
@@ -257,6 +290,226 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
     ? `0 0 0 2px ${hexToRgba(ringColor, 0.35)}`
     : undefined;
 
+  if (isTextNode) {
+    const textZClass = isPresenting
+      ? isSelected
+        ? 'z-30 opacity-100'
+        : 'z-10 opacity-65'
+      : isSelected || editing
+      ? 'z-20'
+      : 'z-10';
+
+    const hasContent = Boolean(node.title.trim()) || node.symbols.length > 0;
+
+    const hasDragWarning = outsideFrameWarning || Boolean(dragWarningLabel);
+    const activeWarningText = dragWarningLabel || 'Harus di dalam Frame';
+
+    return (
+      <div
+        ref={cardRef}
+        data-node-id={node.id}
+        style={{
+          transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
+          width: `${node.width}px`,
+          backgroundColor: resolvedBg,
+          boxShadow: hasDragWarning
+            ? `0 0 0 2px ${hexToRgba('#E11D48', 0.45)}`
+            : isConnectSource
+            ? `0 0 0 2px ${hexToRgba('#059669', 0.45)}`
+            : peerBorderColor && !isSelected
+            ? `0 0 0 2px ${hexToRgba(peerBorderColor, 0.4)}`
+            : undefined,
+        }}
+        onPointerDown={handlePointerDown}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (!isPresenting) {
+            pendingEditTargetRef.current = 'title';
+            onSelect(node.id, false);
+            setEditing(true);
+          }
+        }}
+        className={`group absolute top-0 left-0 rounded-lg border-[1.5px] transition-[box-shadow,border-color,background-color,opacity] duration-150 select-none ${
+          isPresenting
+            ? 'cursor-pointer'
+            : tool === 'connect'
+            ? 'cursor-crosshair'
+            : editing
+            ? 'cursor-text'
+            : hasDragWarning
+            ? 'cursor-not-allowed'
+            : 'cursor-grab active:cursor-grabbing'
+        } ${
+          hasDragWarning
+            ? 'border-rose-500 border-dashed bg-rose-50/90 dark:bg-rose-950/75'
+            : isConnectSource
+            ? 'border-emerald-500 border-dashed'
+            : isSelected || editing
+            ? 'border-blue-500 border-dashed'
+            : !hasContent
+            ? 'border-slate-300/80 dark:border-slate-700/80 border-dashed'
+            : 'border-transparent hover:border-slate-400/55 dark:hover:border-slate-500/55 hover:border-dashed'
+        } ${textZClass}`}
+      >
+        {hasDragWarning && (
+          <div className="absolute -top-6 left-0 px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-medium shadow-sm pointer-events-none whitespace-nowrap">
+            {activeWarningText}
+          </div>
+        )}
+
+        {remoteSelectors.length > 0 && (
+          <div
+            className="absolute -top-6 left-1 flex items-center gap-1.5 text-[11px] font-medium px-1.5 py-0.5 rounded text-white pointer-events-none whitespace-nowrap"
+            style={{ backgroundColor: remoteSelectors[0].color }}
+          >
+            <span>{remoteSelectors.map((p) => p.name).join(', ')}</span>
+          </div>
+        )}
+
+        <div className="px-2.5 py-2 flex items-start gap-1.5">
+          <div className="flex-1 min-w-0">
+            {node.symbols.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 mb-1 text-sm leading-none">
+                {node.symbols.map((sym, idx) => (
+                  <span
+                    key={`${sym}-${idx}`}
+                    className={`inline-flex items-center justify-center px-1 py-0.5 rounded ${
+                      isDarkCard
+                        ? 'bg-slate-800/80 text-slate-100'
+                        : 'bg-slate-100/80 text-slate-800'
+                    }`}
+                  >
+                    {sym}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {editing ? (
+              <RichTextEditable
+                nodeId={node.id}
+                target="title"
+                value={node.title}
+                spans={node.titleSpans}
+                baseStyle={node.style}
+                multiline
+                placeholder="Ketik teks di sini..."
+                autoFocus={editFocusTarget === 'title'}
+                onFocusTarget={(nid, tgt) => onFocusTextTarget?.(nid, tgt)}
+                onCommit={(nextTitle, nextSpans) =>
+                  onUpdateNode(node.id, { title: nextTitle, titleSpans: nextSpans })
+                }
+                onToggleInlineStyle={(attr, s, e) =>
+                  handleToggleTargetInline('title', attr, s, e)
+                }
+                onToggleGlobalStyle={(attr) => handleToggleTargetGlobal('title', attr)}
+                onSelectionChange={onTextSelectionChange}
+                onRequestFinish={() => setEditing(false)}
+                style={{
+                  fontFamily: `"${node.style.fontFamily}", sans-serif`,
+                  fontSize: `${node.style.fontSize}px`,
+                  color: resolvedTextColor,
+                  textAlign: node.style.align || 'left',
+                }}
+                className="w-full leading-snug break-words min-h-[1.5em]"
+              />
+            ) : (
+              <div
+                style={{
+                  fontFamily: `"${node.style.fontFamily}", sans-serif`,
+                  fontSize: `${node.style.fontSize}px`,
+                  color: resolvedTextColor,
+                  textAlign: node.style.align || 'left',
+                }}
+                className="leading-snug break-words whitespace-pre-wrap"
+              >
+                {node.title ? (
+                  <RichTextRunsView
+                    text={node.title}
+                    baseStyle={node.style}
+                    spans={node.titleSpans}
+                  />
+                ) : (
+                  <span className="italic opacity-45 text-xs">
+                    Teks kosong (klik ganda untuk menulis)
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {!isPresenting && (isSelected || editing) && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!editing) {
+                  pendingEditTargetRef.current = 'title';
+                  onSelect(node.id, false);
+                }
+                setEditing((v) => !v);
+              }}
+              className={`p-1 rounded-md text-slate-400 transition-opacity shrink-0 ${
+                isDarkCard
+                  ? 'hover:text-slate-200 hover:bg-slate-800/70'
+                  : 'hover:text-slate-700 hover:bg-slate-100/80'
+              }`}
+              title={editing ? 'Selesai Edit (Esc)' : 'Edit Teks'}
+              aria-label={editing ? 'Selesai Edit' : 'Edit Teks'}
+            >
+              {editing ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Pencil className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+        </div>
+
+        {/* Horizontal width resize handle on right border when selected */}
+        {!isPresenting && (isSelected || editing) && onStartResizeWidth && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Ubah Lebar Kotak Teks"
+            title="Seret untuk mengatur lebar teks"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onSelect(node.id, false);
+              onStartResizeWidth(e, node.id);
+            }}
+            className="absolute -right-1.5 top-1/2 -translate-y-1/2 w-2.5 h-6 rounded-full bg-white dark:bg-slate-900 border border-blue-500 shadow-xs cursor-ew-resize flex items-center justify-center"
+          >
+            <span className="w-0.5 h-3 rounded-full bg-blue-500/80" />
+          </div>
+        )}
+
+        {!isPresenting && tool === 'connect' && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onConnectClick(node.id);
+            }}
+            title="Hubungkan ke Node Lain"
+            className={`absolute left-1/2 -bottom-3.5 -translate-x-1/2 w-7 h-7 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 shadow-sm flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-emerald-600 hover:text-white hover:border-emerald-600 transition-all ${
+              isConnectSource
+                ? 'opacity-100 bg-emerald-600 text-white border-emerald-600'
+                : 'opacity-100'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const hasDragWarning = outsideFrameWarning || Boolean(dragWarningLabel);
+  const activeWarningText = dragWarningLabel || 'Tidak boleh tumpang tindih';
+
   return (
     <div
       ref={cardRef}
@@ -265,8 +518,10 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
         transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
         width: `${node.width}px`,
         backgroundColor: resolvedBg,
-        borderColor: cardBorderColor,
-        boxShadow: cardShadow,
+        borderColor: hasDragWarning ? '#E11D48' : cardBorderColor,
+        boxShadow: hasDragWarning
+          ? `0 0 0 2px ${hexToRgba('#E11D48', 0.45)}`
+          : cardShadow,
       }}
       onPointerDown={handlePointerDown}
       onDoubleClick={(e) => {
@@ -278,12 +533,16 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
         }
       }}
       className={`group absolute top-0 left-0 rounded-xl border-2 transition-[box-shadow,border-color,background-color,opacity] duration-200 select-none ${
+        hasDragWarning ? 'border-dashed' : ''
+      } ${
         isPresenting
           ? 'cursor-pointer'
           : tool === 'connect'
           ? 'cursor-crosshair'
           : editing
           ? 'cursor-text'
+          : hasDragWarning
+          ? 'cursor-not-allowed'
           : 'cursor-grab active:cursor-grabbing'
       } ${
         isPresenting
@@ -295,6 +554,12 @@ export const CanvasNodeCard: React.FC<CanvasNodeCardProps> = ({
           : 'shadow-sm hover:shadow-md z-10'
       }`}
     >
+      {hasDragWarning && (
+        <div className="absolute -top-6 left-0 px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-medium shadow-sm pointer-events-none whitespace-nowrap z-30">
+          {activeWarningText}
+        </div>
+      )}
+
       {/* Remote collaborator selection label */}
       {remoteSelectors.length > 0 && (
         <div

@@ -12,6 +12,7 @@ import { CanvasFrameBox } from './CanvasFrameBox';
 import { CanvasNodeCard } from './CanvasNodeCard';
 import {
   buildFrameProxyLinks,
+  clampTextNodeWidthWithSiblings,
   computeProxyConnectorGeometry,
   findEnclosingFrame,
   getEdgeCrossingFrames,
@@ -19,6 +20,10 @@ import {
   getVisibleFrames,
   isNodeInsideFrame,
   pickEdgeActionAnchor,
+  resolveNonOverlappingNodeAgainstTexts,
+  resolveNonOverlappingTextSlotInFrame,
+  snapNodeDragToSiblings,
+  snapTextDragToFrameNodes,
 } from '../utils/frameGrouping';
 import { estimateNodeHeight } from '../utils/layout';
 import { ActiveTextSelection } from '../utils/richText';
@@ -33,6 +38,7 @@ interface CanvasWorkspaceProps {
   selectedEdgeId: string | null;
   selectedFrameId: string | null;
   connectSourceId: string | null;
+  autoEditNodeId?: string | null;
   isPresenting?: boolean;
   tool: InteractionTool;
   darkMode: boolean;
@@ -46,7 +52,9 @@ interface CanvasWorkspaceProps {
   onSelectFrame: (frameId: string | null) => void;
   onFocusTextTarget?: (nodeId: string, target: NodeTextTarget) => void;
   onTextSelectionChange?: (selection: ActiveTextSelection | null) => void;
+  onClearAutoEdit?: () => void;
   onMoveNode: (nodeId: string, x: number, y: number, commit?: boolean) => void;
+  onResizeNode?: (nodeId: string, width: number, commit?: boolean) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => void;
   onMoveFrame: (
     frameId: string,
@@ -64,6 +72,7 @@ interface CanvasWorkspaceProps {
   onConnectClick: (nodeId: string) => void;
   onDeleteEdge: (edgeId: string) => void;
   onOpenMediaModal: (nodeId: string) => void;
+  onTextOutsideFrameAttempt?: (reason?: 'outside' | 'overlap' | 'realigned') => void;
   onCursorMove: (worldPos: { x: number; y: number } | null) => void;
 }
 
@@ -76,6 +85,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   selectedEdgeId,
   selectedFrameId,
   connectSourceId,
+  autoEditNodeId = null,
   isPresenting = false,
   tool,
   darkMode,
@@ -89,7 +99,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onSelectFrame,
   onFocusTextTarget,
   onTextSelectionChange,
+  onClearAutoEdit,
   onMoveNode,
+  onResizeNode,
   onUpdateNode,
   onMoveFrame,
   onResizeFrame,
@@ -101,6 +113,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onConnectClick,
   onDeleteEdge,
   onOpenMediaModal,
+  onTextOutsideFrameAttempt,
   onCursorMove,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -109,6 +122,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [hoveredDeleteEdgeId, setHoveredDeleteEdgeId] = useState<string | null>(null);
   const [hoveredProxyKey, setHoveredProxyKey] = useState<string | null>(null);
   const [dropTargetFrameId, setDropTargetFrameId] = useState<string | null>(null);
+  const [textDragWarning, setTextDragWarning] = useState<{
+    nodeId: string;
+    message: string;
+  } | null>(null);
+  const [textAlignGuides, setTextAlignGuides] = useState<{
+    frame: CanvasFrame | null;
+    guideX: number | null;
+    guideY: number | null;
+    spanX?: number;
+    spanY?: number;
+  } | null>(null);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
 
   const dragRef = useRef<
@@ -135,6 +159,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         origFrameX: number;
         origFrameY: number;
         groupedNodes: { id: string; origX: number; origY: number }[];
+      }
+    | {
+        mode: 'node-resize';
+        nodeId: string;
+        startX: number;
+        origW: number;
       }
     | {
         mode: 'frame-resize';
@@ -358,6 +388,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     [isPresenting, nodes]
   );
 
+  const handleStartNodeResizeWidth = useCallback(
+    (e: React.PointerEvent, nodeId: string) => {
+      if (isPresenting || !onResizeNode) return;
+      const node = nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      containerRef.current?.setPointerCapture(e.pointerId);
+      setIsDraggingCanvas(true);
+      dragRef.current = {
+        mode: 'node-resize',
+        nodeId,
+        startX: e.clientX,
+        origW: node.width || 260,
+      };
+    },
+    [isPresenting, nodes, onResizeNode]
+  );
+
   const handleStartFrameDrag = useCallback(
     (e: React.PointerEvent, frameId: string) => {
       if (isPresenting) return;
@@ -443,16 +490,85 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const dy = (e.clientY - active.startY) / zoom;
       const nextX = Math.round(active.origNodeX + dx);
       const nextY = Math.round(active.origNodeY + dy);
-      onMoveNode(active.nodeId, nextX, nextY, false);
-      if (frames.length > 0) {
-        const dragged = nodes.find((n) => n.id === active.nodeId);
-        if (dragged) {
-          const hit = findEnclosingFrame(
-            { ...dragged, x: nextX, y: nextY },
-            frames.filter((f) => !f.collapsed)
+      const dragged = nodes.find((n) => n.id === active.nodeId);
+      if (dragged?.kind === 'text') {
+        const activeExpanded = getVisibleFrames(frames).filter((f) => !f.collapsed);
+        const hit =
+          activeExpanded.length > 0
+            ? findEnclosingFrame({ ...dragged, x: nextX, y: nextY }, activeExpanded)
+            : null;
+        if (!hit) {
+          onMoveNode(active.nodeId, nextX, nextY, false);
+          setDropTargetFrameId(null);
+          setTextAlignGuides(null);
+          setTextDragWarning({ nodeId: dragged.id, message: 'Harus di dalam Frame' });
+        } else {
+          const siblings = getGroupedNodesInFrame(hit, visibleNodes).filter(
+            (n) => n.id !== dragged.id
           );
-          setDropTargetFrameId(hit ? hit.id : null);
+          const snapped = snapTextDragToFrameNodes({
+            dragged,
+            candidateX: nextX,
+            candidateY: nextY,
+            frame: hit,
+            siblingNodes: siblings,
+            getHeight: getNodeHeight,
+          });
+          onMoveNode(active.nodeId, snapped.x, snapped.y, false);
+          setDropTargetFrameId(hit.id);
+          setTextDragWarning(
+            snapped.overlaps
+              ? { nodeId: dragged.id, message: 'Tidak boleh tumpang tindih' }
+              : null
+          );
+          setTextAlignGuides(
+            !snapped.overlaps && (snapped.guideX !== null || snapped.guideY !== null)
+              ? { frame: hit, guideX: snapped.guideX, guideY: snapped.guideY }
+              : null
+          );
         }
+      } else if (dragged) {
+        const activeExpanded = getVisibleFrames(frames).filter((f) => !f.collapsed);
+        const hit =
+          activeExpanded.length > 0
+            ? findEnclosingFrame({ ...dragged, x: nextX, y: nextY }, activeExpanded)
+            : null;
+        setDropTargetFrameId(hit ? hit.id : null);
+
+        const allTextNodes = visibleNodes.filter((n) => n.kind === 'text');
+        const frameSiblings = hit
+          ? getGroupedNodesInFrame(hit, visibleNodes).filter((n) => n.id !== dragged.id)
+          : [];
+        const snapped = snapNodeDragToSiblings({
+          dragged,
+          candidateX: nextX,
+          candidateY: nextY,
+          frame: hit,
+          frameSiblings,
+          allTextNodes,
+          getHeight: getNodeHeight,
+        });
+        onMoveNode(active.nodeId, snapped.x, snapped.y, false);
+        setTextDragWarning(
+          snapped.overlapsText
+            ? { nodeId: dragged.id, message: 'Tidak boleh tumpang tindih' }
+            : null
+        );
+        setTextAlignGuides(
+          !snapped.overlapsText && (snapped.guideX !== null || snapped.guideY !== null)
+            ? {
+                frame: hit,
+                guideX: snapped.guideX,
+                guideY: snapped.guideY,
+                spanX: snapped.x,
+                spanY: snapped.y,
+              }
+            : null
+        );
+      } else {
+        onMoveNode(active.nodeId, nextX, nextY, false);
+        setTextDragWarning(null);
+        setTextAlignGuides(null);
       }
     } else if (active.mode === 'frame') {
       const dx = Math.round((e.clientX - active.startX) / zoom);
@@ -463,6 +579,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         y: g.origY + dy,
       }));
       onMoveFrame(active.frameId, active.origFrameX + dx, active.origFrameY + dy, nodeMoves, false);
+    } else if (active.mode === 'node-resize') {
+      const dx = (e.clientX - active.startX) / zoom;
+      let nextW = Math.max(100, Math.min(1400, Math.round(active.origW + dx)));
+      const resizedNode = nodes.find((n) => n.id === active.nodeId);
+      if (resizedNode?.kind === 'text') {
+        const activeExpanded = getVisibleFrames(frames).filter((f) => !f.collapsed);
+        const enclosing = findEnclosingFrame(resizedNode, activeExpanded);
+        if (enclosing) {
+          const siblings = getGroupedNodesInFrame(enclosing, visibleNodes).filter(
+            (n) => n.id !== resizedNode.id
+          );
+          nextW = clampTextNodeWidthWithSiblings(
+            resizedNode,
+            nextW,
+            enclosing,
+            siblings,
+            getNodeHeight
+          );
+        }
+      }
+      onResizeNode?.(active.nodeId, nextW, false);
     } else if (active.mode === 'frame-resize') {
       const dx = (e.clientX - active.startX) / zoom;
       const dy = (e.clientY - active.startY) / zoom;
@@ -482,12 +619,120 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
     setIsDraggingCanvas(false);
     setDropTargetFrameId(null);
+    setTextDragWarning(null);
+    setTextAlignGuides(null);
     const active = dragRef.current;
     if (!active) return;
     if (active.mode === 'node') {
       const dx = (e.clientX - active.startX) / zoom;
       const dy = (e.clientY - active.startY) / zoom;
-      onMoveNode(active.nodeId, Math.round(active.origNodeX + dx), Math.round(active.origNodeY + dy), true);
+      const nextX = Math.round(active.origNodeX + dx);
+      const nextY = Math.round(active.origNodeY + dy);
+      const dragged = nodes.find((n) => n.id === active.nodeId);
+      if (dragged?.kind === 'text') {
+        const activeExpanded = getVisibleFrames(frames).filter((f) => !f.collapsed);
+        const hit =
+          activeExpanded.length > 0
+            ? findEnclosingFrame({ ...dragged, x: nextX, y: nextY }, activeExpanded)
+            : null;
+        if (!hit) {
+          onMoveNode(active.nodeId, active.origNodeX, active.origNodeY, false);
+          onTextOutsideFrameAttempt?.('outside');
+          dragRef.current = null;
+          return;
+        }
+        const siblings = getGroupedNodesInFrame(hit, visibleNodes).filter(
+          (n) => n.id !== dragged.id
+        );
+        const snapped = snapTextDragToFrameNodes({
+          dragged,
+          candidateX: nextX,
+          candidateY: nextY,
+          frame: hit,
+          siblingNodes: siblings,
+          getHeight: getNodeHeight,
+        });
+        const slot = resolveNonOverlappingTextSlotInFrame({
+          node: dragged,
+          desiredX: snapped.x,
+          desiredY: snapped.y,
+          frame: hit,
+          siblingNodes: siblings,
+          allowFrameExpand: false,
+          getHeight: getNodeHeight,
+        });
+        if (!slot.resolved) {
+          onMoveNode(active.nodeId, active.origNodeX, active.origNodeY, false);
+          onTextOutsideFrameAttempt?.('overlap');
+          dragRef.current = null;
+          return;
+        }
+        onMoveNode(active.nodeId, slot.x, slot.y, true);
+        if (snapped.overlaps) {
+          onTextOutsideFrameAttempt?.('realigned');
+        }
+      } else if (dragged) {
+        const activeExpanded = getVisibleFrames(frames).filter((f) => !f.collapsed);
+        const hit =
+          activeExpanded.length > 0
+            ? findEnclosingFrame({ ...dragged, x: nextX, y: nextY }, activeExpanded)
+            : null;
+        const allTextNodes = visibleNodes.filter((n) => n.kind === 'text');
+        const frameSiblings = hit
+          ? getGroupedNodesInFrame(hit, visibleNodes).filter((n) => n.id !== dragged.id)
+          : [];
+        const snapped = snapNodeDragToSiblings({
+          dragged,
+          candidateX: nextX,
+          candidateY: nextY,
+          frame: hit,
+          frameSiblings,
+          allTextNodes,
+          getHeight: getNodeHeight,
+        });
+        const slot = resolveNonOverlappingNodeAgainstTexts({
+          node: dragged,
+          desiredX: snapped.x,
+          desiredY: snapped.y,
+          frame: hit,
+          allTextNodes,
+          frameSiblings,
+          getHeight: getNodeHeight,
+        });
+        if (!slot.resolved) {
+          onMoveNode(active.nodeId, active.origNodeX, active.origNodeY, false);
+          onTextOutsideFrameAttempt?.('overlap');
+          dragRef.current = null;
+          return;
+        }
+        onMoveNode(active.nodeId, slot.x, slot.y, true);
+        if (slot.realigned) {
+          onTextOutsideFrameAttempt?.('realigned');
+        }
+      } else {
+        onMoveNode(active.nodeId, nextX, nextY, true);
+      }
+    } else if (active.mode === 'node-resize') {
+      const dx = (e.clientX - active.startX) / zoom;
+      let nextW = Math.max(100, Math.min(1400, Math.round(active.origW + dx)));
+      const resizedNode = nodes.find((n) => n.id === active.nodeId);
+      if (resizedNode?.kind === 'text') {
+        const activeExpanded = getVisibleFrames(frames).filter((f) => !f.collapsed);
+        const enclosing = findEnclosingFrame(resizedNode, activeExpanded);
+        if (enclosing) {
+          const siblings = getGroupedNodesInFrame(enclosing, visibleNodes).filter(
+            (n) => n.id !== resizedNode.id
+          );
+          nextW = clampTextNodeWidthWithSiblings(
+            resizedNode,
+            nextW,
+            enclosing,
+            siblings,
+            getNodeHeight
+          );
+        }
+      }
+      onResizeNode?.(active.nodeId, nextW, true);
     } else if (active.mode === 'frame') {
       const dx = Math.round((e.clientX - active.startX) / zoom);
       const dy = Math.round((e.clientY - active.startY) / zoom);
@@ -1536,11 +1781,55 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           />
         ))}
 
-        {/* Nodes Layer */}
+        {/* Alignment Snap Guide Lines while dragging inside/near Frame */}
+        {textAlignGuides && (
+          <div className="absolute top-0 left-0 pointer-events-none z-[18]">
+            {textAlignGuides.guideX !== null && (
+              <div
+                style={{
+                  transform: `translate3d(${textAlignGuides.guideX}px, ${
+                    textAlignGuides.frame
+                      ? textAlignGuides.frame.y + 40
+                      : (textAlignGuides.spanY ?? 0) - 180
+                  }px, 0)`,
+                  height: `${
+                    textAlignGuides.frame
+                      ? Math.max(40, textAlignGuides.frame.height - 48)
+                      : 440
+                  }px`,
+                }}
+                className="absolute top-0 left-0 w-px border-l border-dashed border-blue-500/80"
+              />
+            )}
+            {textAlignGuides.guideY !== null && (
+              <div
+                style={{
+                  transform: `translate3d(${
+                    textAlignGuides.frame
+                      ? textAlignGuides.frame.x + 12
+                      : (textAlignGuides.spanX ?? 0) - 200
+                  }px, ${textAlignGuides.guideY}px, 0)`,
+                  width: `${
+                    textAlignGuides.frame
+                      ? Math.max(40, textAlignGuides.frame.width - 24)
+                      : 480
+                  }px`,
+                }}
+                className="absolute top-0 left-0 h-px border-t border-dashed border-blue-500/80"
+              />
+            )}
+          </div>
+        )}
+
+        {/* Nodes */}
         {visibleNodes.map((node) => {
           const remoteSelectors = peers.filter(
             (p) => p.clientId !== clientId && p.selectedNodeId === node.id
           );
+          const activeWarn =
+            textDragWarning && textDragWarning.nodeId === node.id
+              ? textDragWarning.message
+              : null;
           return (
             <CanvasNodeCard
               key={node.id}
@@ -1548,6 +1837,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               isSelected={selectedNodeId === node.id}
               isConnectSource={connectSourceId === node.id}
               isPresenting={isPresenting}
+              darkMode={darkMode}
+              autoEdit={autoEditNodeId === node.id}
+              outsideFrameWarning={Boolean(activeWarn)}
+              dragWarningLabel={activeWarn}
               tool={tool}
               zoom={zoom}
               childCount={childCounts.get(node.id) ?? 0}
@@ -1555,7 +1848,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               onSelect={(id) => onSelectNode(id)}
               onFocusTextTarget={onFocusTextTarget}
               onTextSelectionChange={onTextSelectionChange}
+              onAutoEditConsumed={onClearAutoEdit}
               onStartDrag={handleStartNodeDrag}
+              onStartResizeWidth={handleStartNodeResizeWidth}
               onUpdateNode={onUpdateNode}
               onSpawnChild={onSpawnChild}
               onConnectClick={onConnectClick}

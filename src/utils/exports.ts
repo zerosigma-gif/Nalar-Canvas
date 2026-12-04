@@ -343,9 +343,10 @@ export async function renderBoardToCanvas(
 
   const boxes = new Map<string, NodeLayoutBox>();
   for (const node of exportNodes) {
-    const w = node.width || 248;
-    const padX = 16;
-    const innerW = w - padX * 2;
+    const isTextNode = node.kind === 'text';
+    const w = node.width || (isTextNode ? 260 : 248);
+    const padX = isTextNode ? 10 : 16;
+    const innerW = Math.max(40, w - padX * 2);
     const fontFamily = node.style.fontFamily || 'Plus Jakarta Sans';
     const titleSize = Math.max(10, node.style.fontSize || 15);
     const bStyle = resolveBodyStyle(node);
@@ -362,9 +363,10 @@ export async function renderBoardToCanvas(
       fontFamily
     );
 
-    const bodyRuns = node.body
-      ? buildInlineTextRuns(node.body, bStyle, node.bodySpans)
-      : [];
+    const bodyRuns =
+      !isTextNode && node.body
+        ? buildInlineTextRuns(node.body, bStyle, node.bodySpans)
+        : [];
     const bodyLines =
       bodyRuns.length > 0
         ? wrapStyledCanvasLines(mctx, bodyRuns, innerW, bodySize, bodyFontFamily)
@@ -372,22 +374,22 @@ export async function renderBoardToCanvas(
 
     mctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
     const tagSummary =
-      node.tags && node.tags.length > 0
+      !isTextNode && node.tags && node.tags.length > 0
         ? node.tags.map((t) => `#${t}`).join(' · ')
         : '';
     const tagLines = tagSummary ? wrapTextLines(mctx, tagSummary, innerW) : [];
-    const attrs = node.customAttributes ?? [];
+    const attrs = isTextNode ? [] : node.customAttributes ?? [];
 
-    let h = 16; // top padding
+    let h = isTextNode ? 8 : 16; // top padding
     h += Math.max(1, titleLines.length) * (titleSize * 1.35);
     if (bodyLines.length > 0) {
       h += 6 + bodyLines.length * (bodySize * 1.45);
     }
     const imgEl = imageMap.get(node.id) ?? null;
-    if (node.media?.url) {
+    if (!isTextNode && node.media?.url) {
       h += 10 + 116; // media preview box
     }
-    if (node.table && node.table.columns.length > 0) {
+    if (!isTextNode && node.table && node.table.columns.length > 0) {
       h += 12 + 28 + node.table.rows.length * 26;
     }
     if (tagLines.length > 0) {
@@ -396,10 +398,10 @@ export async function renderBoardToCanvas(
     if (attrs.length > 0) {
       h += 14 + attrs.length * 17;
     }
-    if (node.timestampStamp) {
+    if (!isTextNode && node.timestampStamp) {
       h += 10 + 16;
     }
-    h += 14; // bottom padding
+    h += isTextNode ? 8 : 14; // bottom padding
 
     boxes.set(node.id, { node, w, h, titleLines, bodyLines, tagLines, imgEl });
   }
@@ -1075,53 +1077,78 @@ export async function renderBoardToCanvas(
     ctx.restore();
   }
 
-  // Draw nodes
-  for (const box of boxes.values()) {
+  // Draw nodes in unified order (Input Teks sits on equal level with nodes)
+  const drawExportNodeBox = (box: NodeLayoutBox) => {
     const { node, w, h, titleLines, bodyLines, tagLines, imgEl } = box;
+    const isTextNode = node.kind === 'text';
+    const padX = isTextNode ? 10 : 16;
     const x = node.x;
     const y = node.y;
 
-    // Shadow
-    ctx.save();
-    ctx.shadowColor = darkMode ? 'rgba(0,0,0,0.45)' : 'rgba(15,23,42,0.08)';
-    ctx.shadowBlur = 14;
-    ctx.shadowOffsetY = 4;
+    const hasExplicitOpaqueBg =
+      Boolean(node.surfaceColor) && node.surfaceColor !== 'transparent';
+    const cardBg = hasExplicitOpaqueBg
+      ? node.surfaceColor
+      : isTextNode
+      ? 'transparent'
+      : '#FFFFFF';
 
-    const cardBg = node.surfaceColor || '#FFFFFF';
-    drawRoundedRect(ctx, x, y, w, h, 10);
-    ctx.fillStyle = cardBg;
-    ctx.fill();
-    ctx.restore();
+    if (!isTextNode) {
+      // Shadow
+      ctx.save();
+      ctx.shadowColor = darkMode ? 'rgba(0,0,0,0.45)' : 'rgba(15,23,42,0.08)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 4;
 
-    // Border
-    drawRoundedRect(ctx, x, y, w, h, 10);
-    ctx.strokeStyle = node.accentColor || '#2563EB';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+      drawRoundedRect(ctx, x, y, w, h, 10);
+      ctx.fillStyle = cardBg;
+      ctx.fill();
+      ctx.restore();
+
+      // Border
+      drawRoundedRect(ctx, x, y, w, h, 10);
+      ctx.strokeStyle = node.accentColor || '#2563EB';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (hasExplicitOpaqueBg) {
+      drawRoundedRect(ctx, x, y, w, h, 8);
+      ctx.fillStyle = cardBg;
+      ctx.fill();
+    }
 
     const fontFamily = node.style.fontFamily || 'Plus Jakarta Sans';
     const titleSize = Math.max(10, node.style.fontSize || 15);
     const bStyle = resolveBodyStyle(node);
     const bodyFontFamily = bStyle.fontFamily || 'Plus Jakarta Sans';
     const bodySize = Math.max(10, bStyle.fontSize || 13);
-    const isDarkCard = isDarkHexColor(cardBg);
-    const textColor = node.style.color || '#0F172A';
+    const isDarkCard = cardBg === 'transparent' ? darkMode : isDarkHexColor(cardBg);
+    const rawTitleColor = node.style.color || '#0F172A';
+    const textColor =
+      cardBg === 'transparent'
+        ? darkMode && rawTitleColor.toUpperCase() === '#0F172A'
+          ? '#F8FAFC'
+          : !darkMode &&
+            (rawTitleColor.toUpperCase() === '#FFFFFF' ||
+              rawTitleColor.toUpperCase() === '#F8FAFC')
+          ? '#0F172A'
+          : rawTitleColor
+        : rawTitleColor;
     const bodyTextColor = bStyle.color || '#475569';
 
-    let cursorY = y + 16;
+    let cursorY = y + (isTextNode ? 8 : 16);
 
     // Title
     const titleAlign = node.style.align || 'left';
     ctx.fillStyle = textColor;
     for (const lineSegments of titleLines) {
       cursorY += titleSize * 1.1;
-      const lw = lineSegments.reduce((acc, s) => acc + s.width, 0);
+      const lw = lineSegments.reduce((acc, seg) => acc + seg.width, 0);
       let segX =
         titleAlign === 'center'
           ? x + w / 2 - lw / 2
           : titleAlign === 'right'
-          ? x + w - 16 - lw
-          : x + 16;
+          ? x + w - padX - lw
+          : x + padX;
       for (const seg of lineSegments) {
         setCanvasRunFont(ctx, seg.bold, seg.italic, titleSize, fontFamily);
         ctx.fillText(seg.text, segX, cursorY);
@@ -1133,6 +1160,8 @@ export async function renderBoardToCanvas(
       cursorY += titleSize * 0.25;
     }
 
+    if (isTextNode) return;
+
     // Body
     if (bodyLines.length > 0) {
       const bodyAlign = bStyle.align || 'left';
@@ -1140,13 +1169,13 @@ export async function renderBoardToCanvas(
       ctx.fillStyle = bodyTextColor;
       for (const lineSegments of bodyLines) {
         cursorY += bodySize * 1.15;
-        const lw = lineSegments.reduce((acc, s) => acc + s.width, 0);
+        const lw = lineSegments.reduce((acc, seg) => acc + seg.width, 0);
         let segX =
           bodyAlign === 'center'
             ? x + w / 2 - lw / 2
             : bodyAlign === 'right'
-            ? x + w - 16 - lw
-            : x + 16;
+            ? x + w - padX - lw
+            : x + padX;
         for (const seg of lineSegments) {
           setCanvasRunFont(ctx, seg.bold, seg.italic, bodySize, bodyFontFamily);
           ctx.fillText(seg.text, segX, cursorY);
@@ -1268,7 +1297,10 @@ export async function renderBoardToCanvas(
       ctx.font = '500 10px "JetBrains Mono", monospace';
       ctx.fillText(`◷ ${node.timestampStamp}`, x + 16, cursorY + 10);
     }
-  }
+  };
+
+  const allExportBoxes = Array.from(boxes.values());
+  for (const box of allExportBoxes) drawExportNodeBox(box);
 
   ctx.restore();
   return canvas;
@@ -1407,7 +1439,16 @@ export async function exportAsPdf(doc: BoardDocument, darkMode: boolean): Promis
     }
   };
 
+  const isEmptyTextNode = (node: CanvasNode) =>
+    node.kind === 'text' &&
+    !node.title.trim() &&
+    !node.body.trim() &&
+    node.symbols.length === 0 &&
+    !node.table &&
+    !node.media;
+
   const renderPdfNodeBlock = (node: CanvasNode, timePrefix?: string, indentX = 40) => {
+    if (isEmptyTextNode(node)) return;
     ensurePdfSpace(42);
     const sym = node.symbols.length ? `${node.symbols.join(' ')} ` : '';
     const prefix = timePrefix ? `[${timePrefix}] ${sym}` : sym;
@@ -1612,6 +1653,16 @@ export async function exportAsDocx(doc: BoardDocument): Promise<void> {
   };
 
   for (const node of doc.nodes) {
+    if (
+      node.kind === 'text' &&
+      !node.title.trim() &&
+      !node.body.trim() &&
+      node.symbols.length === 0 &&
+      !node.table &&
+      !node.media
+    ) {
+      continue;
+    }
     const symbolPrefix = node.symbols.length ? `${node.symbols.join(' ')} ` : '';
     const hexColor = (node.style.color || '#0F172A').replace('#', '');
     const titleAlignment =
@@ -1623,7 +1674,12 @@ export async function exportAsDocx(doc: BoardDocument): Promise<void> {
     const titleRuns = buildPrefixedTitleRuns(symbolPrefix, node);
     children.push(
       new Paragraph({
-        heading: node.parentId ? HeadingLevel.HEADING_2 : HeadingLevel.HEADING_1,
+        heading:
+          node.kind === 'text'
+            ? undefined
+            : node.parentId
+            ? HeadingLevel.HEADING_2
+            : HeadingLevel.HEADING_1,
         alignment: titleAlignment,
         spacing: { before: 200, after: 80 },
         children: buildDocxTextRuns(
@@ -1866,6 +1922,16 @@ export async function exportAsPptx(doc: BoardDocument, darkMode: boolean): Promi
 
   // Subsequent slides per node (grouped cleanly)
   for (const node of doc.nodes) {
+    if (
+      node.kind === 'text' &&
+      !node.title.trim() &&
+      !node.body.trim() &&
+      node.symbols.length === 0 &&
+      !node.table &&
+      !node.media
+    ) {
+      continue;
+    }
     const slide = pptx.addSlide();
     slide.background = { color: 'FFFFFF' };
     const sym = node.symbols.length ? `${node.symbols.join(' ')} ` : '';
@@ -2135,11 +2201,25 @@ export function buildMarkdownContent(doc: BoardDocument): string {
   function renderBranch(node: CanvasNode, depth: number) {
     if (visited.has(node.id)) return;
     visited.add(node.id);
+    if (
+      node.kind === 'text' &&
+      !node.title.trim() &&
+      !node.body.trim() &&
+      node.symbols.length === 0 &&
+      !node.table &&
+      !node.media
+    ) {
+      const kids = childrenMap.get(node.id) ?? [];
+      for (const kid of kids) renderBranch(kid, depth);
+      return;
+    }
 
     const headingPrefix = depth === 0 ? '##' : depth === 1 ? '###' : '####';
     const formattedTitle = formatMarkdownStyledTitle(node);
 
-    if (depth <= 2) {
+    if (node.kind === 'text') {
+      lines.push(formattedTitle);
+    } else if (depth <= 2) {
       lines.push(`${headingPrefix} ${formattedTitle}`);
     } else {
       const indent = '  '.repeat(depth - 3);

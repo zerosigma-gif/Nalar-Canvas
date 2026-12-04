@@ -73,6 +73,7 @@ export interface MediaAttachment {
 export type NodeKind =
   | 'topic'
   | 'note'
+  | 'text'
   | 'table'
   | 'media'
   | 'fishbone-head'

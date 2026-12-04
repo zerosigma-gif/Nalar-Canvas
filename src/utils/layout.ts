@@ -6,7 +6,11 @@ import {
   ConnectorStyle,
   TemplateId,
 } from '../types/canvas';
-import { isNodeInsideFrame } from './frameGrouping';
+import {
+  alignTextNodeInFrame,
+  isNodeInsideFrame,
+  resolveNonOverlappingTextSlotInFrame,
+} from './frameGrouping';
 import { resolveBodyStyle } from './templates';
 import {
   computeTimeframeGrid,
@@ -14,6 +18,21 @@ import {
 } from './timeframe';
 
 export function estimateNodeHeight(node: CanvasNode, hasChildren = false): number {
+  if (node.kind === 'text') {
+    const width = Math.max(80, node.width || 260);
+    const innerW = Math.max(60, width - 20);
+    const titleSize = Math.max(10, node.style.fontSize || 15);
+    const charsPerLine = Math.max(10, Math.floor(innerW / (titleSize * 0.56)));
+    const paragraphs = (node.title || 'Teks').split('\n');
+    let lineCount = 0;
+    for (const p of paragraphs) {
+      lineCount += Math.max(1, Math.ceil(p.length / charsPerLine));
+    }
+    let h = 16 + lineCount * Math.ceil(titleSize * 1.4);
+    if (node.symbols.length > 0) h += 20;
+    return Math.max(36, h);
+  }
+
   const width = Math.max(180, node.width || 248);
   const innerW = Math.max(120, width - 32);
   const titleSize = Math.max(11, node.style.fontSize || 15);
@@ -1142,9 +1161,18 @@ export function organizeBoardByTemplate(
     );
   }
 
+  const connectedEdgeNodeIds = new Set<string>();
+  for (const e of doc.edges) {
+    connectedEdgeNodeIds.add(e.sourceId);
+    connectedEdgeNodeIds.add(e.targetId);
+  }
+  const isFreeformTextNode = (n: CanvasNode) =>
+    n.kind === 'text' && !n.parentId && !connectedEdgeNodeIds.has(n.id);
+
   // No frames on board -> clean, non-scrambling template layout with anchor preservation
   if (frames.length === 0) {
-    const positions = layoutSubsetByTemplate(workingNodes, doc.edges, activeTemplate);
+    const structuralNodes = workingNodes.filter((n) => !isFreeformTextNode(n));
+    const positions = layoutSubsetByTemplate(structuralNodes, doc.edges, activeTemplate);
     const nextNodes = workingNodes.map((n) => {
       const pos = positions.get(n.id);
       return pos ? { ...n, x: pos.x, y: pos.y } : n;
@@ -1205,6 +1233,7 @@ export function organizeBoardByTemplate(
   }
 
   const nodePositions = new Map<string, { x: number; y: number }>();
+  const nodeWidths = new Map<string, number>();
   for (const n of workingNodes) {
     nodePositions.set(n.id, { x: n.x, y: n.y });
   }
@@ -1259,29 +1288,46 @@ export function organizeBoardByTemplate(
     let contentMaxY = frame.y + FRAME_HEADER_H + PAD_TOP;
 
     if (directNodes.length > 0) {
-      const directIdSet = new Set(directNodes.map((n) => n.id));
-      const directEdges = doc.edges.filter(
-        (e) => directIdSet.has(e.sourceId) && directIdSet.has(e.targetId)
-      );
-      const localPos = layoutSubsetByTemplate(directNodes, directEdges, activeTemplate, {
-        insideFrame: true,
-        frameInnerWidth: Math.max(540, frame.width - PAD_X * 2),
-      });
+      const structuralDirectNodes = directNodes.filter((n) => !isFreeformTextNode(n));
+      const freeformDirectTexts = directNodes.filter((n) => isFreeformTextNode(n));
 
-      const localBox = computeNodesBoundingBox(directNodes, localPos);
-      if (localBox) {
-        const originX = frame.x + PAD_X - localBox.minX;
-        const originY = frame.y + FRAME_HEADER_H + PAD_TOP - localBox.minY;
-        for (const n of directNodes) {
-          const lp = localPos.get(n.id);
-          if (lp) {
-            const nx = Math.round(originX + lp.x);
-            const ny = Math.round(originY + lp.y);
-            nodePositions.set(n.id, { x: nx, y: ny });
-            contentMaxX = Math.max(contentMaxX, nx + (n.width || 248));
-            contentMaxY = Math.max(contentMaxY, ny + estimateNodeHeight(n));
+      if (structuralDirectNodes.length > 0) {
+        const directIdSet = new Set(structuralDirectNodes.map((n) => n.id));
+        const directEdges = doc.edges.filter(
+          (e) => directIdSet.has(e.sourceId) && directIdSet.has(e.targetId)
+        );
+        const localPos = layoutSubsetByTemplate(
+          structuralDirectNodes,
+          directEdges,
+          activeTemplate,
+          {
+            insideFrame: true,
+            frameInnerWidth: Math.max(540, frame.width - PAD_X * 2),
+          }
+        );
+
+        const localBox = computeNodesBoundingBox(structuralDirectNodes, localPos);
+        if (localBox) {
+          const originX = frame.x + PAD_X - localBox.minX;
+          const originY = frame.y + FRAME_HEADER_H + PAD_TOP - localBox.minY;
+          for (const n of structuralDirectNodes) {
+            const lp = localPos.get(n.id);
+            if (lp) {
+              const nx = Math.round(originX + lp.x);
+              const ny = Math.round(originY + lp.y);
+              nodePositions.set(n.id, { x: nx, y: ny });
+              contentMaxX = Math.max(contentMaxX, nx + (n.width || 248));
+              contentMaxY = Math.max(contentMaxY, ny + estimateNodeHeight(n));
+            }
           }
         }
+      }
+
+      // Preserve user's chosen position for freeform text inside frame while ensuring frame encloses it
+      for (const ft of freeformDirectTexts) {
+        const p = nodePositions.get(ft.id) ?? { x: ft.x, y: ft.y };
+        contentMaxX = Math.max(contentMaxX, p.x + (ft.width || 260));
+        contentMaxY = Math.max(contentMaxY, p.y + estimateNodeHeight(ft));
       }
     }
 
@@ -1322,20 +1368,48 @@ export function organizeBoardByTemplate(
     // Fit frame neatly around its tidied contents
     frame.width = Math.max(300, Math.round(contentMaxX - frame.x + PAD_X));
     frame.height = Math.max(220, Math.round(contentMaxY - frame.y + PAD_BOTTOM));
+
+    // Align freeform text nodes inside the finalized frame without overlapping structural cards or sibling texts
+    const placedSiblings: CanvasNode[] = directNodes
+      .filter((n) => !isFreeformTextNode(n))
+      .map((n) => {
+        const p = nodePositions.get(n.id) ?? { x: n.x, y: n.y };
+        return { ...n, x: p.x, y: p.y };
+      });
+    const orderedFreeformTexts = directNodes
+      .filter((n) => isFreeformTextNode(n))
+      .sort((a, b) => a.y - b.y || a.x - b.x);
+    for (const ft of orderedFreeformTexts) {
+      const p = nodePositions.get(ft.id) ?? { x: ft.x, y: ft.y };
+      const aligned = alignTextNodeInFrame({ ...ft, x: p.x, y: p.y }, frame);
+      const slot = resolveNonOverlappingTextSlotInFrame({
+        node: { ...ft, x: aligned.x, y: aligned.y, width: aligned.width },
+        desiredX: aligned.x,
+        desiredY: aligned.y,
+        frame,
+        siblingNodes: placedSiblings,
+        anchorNode: placedSiblings[0] ?? null,
+        preferAlignToAnchor: false,
+        allowFrameExpand: true,
+      });
+      if (slot.expandedFrameHeight) {
+        frame.height = Math.max(frame.height, slot.expandedFrameHeight);
+      }
+      nodePositions.set(ft.id, { x: slot.x, y: slot.y });
+      nodeWidths.set(ft.id, slot.width);
+      placedSiblings.push({ ...ft, x: slot.x, y: slot.y, width: slot.width });
+    }
   }
 
-  // If tidying the whole board, tidy ungrouped nodes cleanly without overlapping any Frame
-  if (!onlyFrameId && ungroupedNodes.length > 0) {
-    const ungroupedIdSet = new Set(ungroupedNodes.map((n) => n.id));
+  // If tidying the whole board, tidy ungrouped structural nodes cleanly without overlapping any Frame
+  const structuralUngrouped = ungroupedNodes.filter((n) => !isFreeformTextNode(n));
+  if (!onlyFrameId && structuralUngrouped.length > 0) {
+    const ungroupedIdSet = new Set(structuralUngrouped.map((n) => n.id));
     const ungroupedEdges = doc.edges.filter(
       (e) => ungroupedIdSet.has(e.sourceId) && ungroupedIdSet.has(e.targetId)
     );
-    const ungroupedOrigCenter = (() => {
-      const b = computeNodesBoundingBox(ungroupedNodes);
-      return b ? { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 } : { x: 0, y: 0 };
-    })();
 
-    const uPos = layoutSubsetByTemplate(ungroupedNodes, ungroupedEdges, activeTemplate);
+    const uPos = layoutSubsetByTemplate(structuralUngrouped, ungroupedEdges, activeTemplate);
     for (const [nid, p] of uPos.entries()) {
       nodePositions.set(nid, p);
     }
@@ -1344,7 +1418,7 @@ export function organizeBoardByTemplate(
     const topLevelFrames = frames
       .filter((f) => !parentFrameOf.has(f.id))
       .map((f) => (f.collapsed ? { ...f, height: 42 } : f));
-    const uBox = computeNodesBoundingBox(ungroupedNodes, nodePositions);
+    const uBox = computeNodesBoundingBox(structuralUngrouped, nodePositions);
     if (uBox && topLevelFrames.length > 0) {
       const uRect = {
         x: uBox.minX,
@@ -1379,7 +1453,7 @@ export function organizeBoardByTemplate(
           best = candidates[2];
         }
 
-        for (const n of ungroupedNodes) {
+        for (const n of structuralUngrouped) {
           const p = nodePositions.get(n.id)!;
           nodePositions.set(n.id, { x: p.x + best.dx, y: p.y + best.dy });
         }
@@ -1389,7 +1463,13 @@ export function organizeBoardByTemplate(
 
   const nextNodes = workingNodes.map((n) => {
     const pos = nodePositions.get(n.id);
-    return pos ? { ...n, x: pos.x, y: pos.y } : n;
+    const width = nodeWidths.get(n.id);
+    if (!pos && width === undefined) return n;
+    return {
+      ...n,
+      ...(pos ? { x: pos.x, y: pos.y } : {}),
+      ...(width !== undefined ? { width } : {}),
+    };
   });
 
   const nextEdges = doc.edges.map((e) => ({
@@ -1436,7 +1516,9 @@ export function buildPresentationOrder(
     if (n.collapsed) hideSubtree(n.id);
   }
 
-  const visibleNodes = nodes.filter((n) => !hiddenIds.has(n.id));
+  const rawVisibleNodes = nodes.filter((n) => !hiddenIds.has(n.id));
+  const nonTextNodes = rawVisibleNodes.filter((n) => n.kind !== 'text');
+  const visibleNodes = nonTextNodes.length > 0 ? nonTextNodes : rawVisibleNodes;
   if (templateId === 'timeframe') {
     const report = groupTimeframeNodesChronologically(visibleNodes);
     const chronological: CanvasNode[] = [];

@@ -7,6 +7,10 @@ import {
 import { estimateNodeHeight } from './layout';
 
 export const COLLAPSED_FRAME_HEIGHT = 42;
+export const FRAME_HEADER_CLEARANCE = 44;
+export const FRAME_TEXT_MARGIN_X = 16;
+export const FRAME_TEXT_MARGIN_BOTTOM = 12;
+export const FRAME_NODE_GAP = 10;
 
 export interface RectBox {
   x: number;
@@ -533,4 +537,835 @@ export function pickEdgeActionAnchor(
   }
   return candidates[0];
 }
+
+export function clampTextNodeWidthInFrame(
+  nodeX: number,
+  desiredWidth: number,
+  frame: CanvasFrame,
+  marginX = FRAME_TEXT_MARGIN_X
+): number {
+  const maxRightWidth = Math.floor(frame.x + frame.width - marginX - nodeX);
+  const maxFrameWidth = Math.max(100, Math.floor(frame.width - marginX * 2));
+  return Math.max(100, Math.min(1400, desiredWidth, maxFrameWidth, Math.max(100, maxRightWidth)));
+}
+
+export interface AlignTextNodeInFrameOptions {
+  prevFrame?: CanvasFrame;
+  alignmentChanged?: boolean;
+  marginX?: number;
+  topInset?: number;
+  marginBottom?: number;
+}
+
+export function alignTextNodeInFrame(
+  node: Pick<
+    CanvasNode,
+    | 'x'
+    | 'y'
+    | 'width'
+    | 'title'
+    | 'body'
+    | 'kind'
+    | 'style'
+    | 'symbols'
+    | 'tags'
+    | 'customAttributes'
+    | 'media'
+    | 'table'
+    | 'timestampStamp'
+  >,
+  frame: CanvasFrame,
+  options?: AlignTextNodeInFrameOptions
+): { x: number; y: number; width: number } {
+  const marginX = options?.marginX ?? FRAME_TEXT_MARGIN_X;
+  const topInset = options?.topInset ?? FRAME_HEADER_CLEARANCE;
+  const marginBottom = options?.marginBottom ?? FRAME_TEXT_MARGIN_BOTTOM;
+
+  const maxBoxWidth = Math.max(100, Math.round(frame.width - marginX * 2));
+  const rawWidth = node.width || 240;
+  const width = Math.max(100, Math.min(rawWidth, maxBoxWidth));
+  const estH = estimateNodeHeight(
+    {
+      ...node,
+      width,
+    } as CanvasNode,
+    false
+  );
+
+  const align = node.style?.align || 'left';
+  const minX = frame.x + marginX;
+  const maxX = Math.max(minX, frame.x + frame.width - width - marginX);
+  let targetX = node.x;
+
+  if (options?.alignmentChanged) {
+    if (align === 'center') {
+      targetX = Math.round(frame.x + (frame.width - width) / 2);
+    } else if (align === 'right') {
+      targetX = maxX;
+    } else {
+      targetX = minX;
+    }
+  } else if (options?.prevFrame) {
+    const prevFrame = options.prevFrame;
+    const prevCenter = node.x + rawWidth / 2;
+    const prevFrameCenter = prevFrame.x + prevFrame.width / 2;
+    const prevRightGap = prevFrame.x + prevFrame.width - (node.x + rawWidth);
+    const prevLeftGap = node.x - prevFrame.x;
+
+    if (align === 'center' && Math.abs(prevCenter - prevFrameCenter) <= 28) {
+      targetX = Math.round(frame.x + (frame.width - width) / 2);
+    } else if (align === 'right' && prevRightGap <= marginX + 16) {
+      targetX = maxX;
+    } else if (frame.x !== prevFrame.x && prevLeftGap <= marginX + 16) {
+      targetX = minX;
+    } else {
+      targetX = frame.x + (node.x - prevFrame.x);
+    }
+  }
+
+  let x: number;
+  if (width + marginX * 2 <= frame.width) {
+    x = Math.round(Math.max(minX, Math.min(maxX, targetX)));
+  } else {
+    const minCenter = frame.x + marginX;
+    const maxCenter = frame.x + frame.width - marginX;
+    const clampedCenter = Math.max(minCenter, Math.min(maxCenter, targetX + width / 2));
+    x = Math.round(clampedCenter - width / 2);
+  }
+
+  const effectiveTop = frame.height >= 90 ? frame.y + topInset : frame.y + 8;
+  const effectiveBottomMargin = frame.height >= 90 ? marginBottom : 8;
+  const availH = Math.max(28, frame.y + frame.height - effectiveBottomMargin - effectiveTop);
+  const clampedBoxH = Math.min(estH, availH);
+  const maxY = Math.max(effectiveTop, frame.y + frame.height - effectiveBottomMargin - clampedBoxH);
+
+  let targetY = node.y;
+  if (options?.prevFrame) {
+    const prevFrame = options.prevFrame;
+    const prevTop = prevFrame.height >= 90 ? prevFrame.y + topInset : prevFrame.y + 8;
+    const prevBottomGap = prevFrame.y + prevFrame.height - (node.y + estH);
+    if (frame.y !== prevFrame.y && Math.abs(node.y - prevTop) <= 14) {
+      targetY = effectiveTop;
+    } else if (frame.height !== prevFrame.height && prevBottomGap <= effectiveBottomMargin + 14) {
+      targetY = maxY;
+    } else {
+      targetY = frame.y + (node.y - prevFrame.y);
+    }
+  }
+
+  let y = Math.round(Math.max(effectiveTop, Math.min(maxY, targetY)));
+
+  // Guarantee vertical center remains inside frame bounds for isNodeInsideFrame parity
+  const cy = y + estH / 2;
+  if (cy > frame.y + frame.height - 4) {
+    y = Math.round(
+      Math.max(
+        frame.y + 4,
+        Math.min(frame.y + frame.height - 4 - estH / 2, frame.y + frame.height / 2 - estH / 2)
+      )
+    );
+  } else if (cy < frame.y + 4) {
+    y = Math.round(frame.y + 4);
+  }
+
+  return { x, y, width };
+}
+
+export function clampTextNodeToFrame(
+  node: Pick<
+    CanvasNode,
+    | 'x'
+    | 'y'
+    | 'width'
+    | 'title'
+    | 'body'
+    | 'kind'
+    | 'style'
+    | 'symbols'
+    | 'tags'
+    | 'customAttributes'
+    | 'media'
+    | 'table'
+    | 'timestampStamp'
+  >,
+  frame: CanvasFrame,
+  minTopInset = FRAME_HEADER_CLEARANCE
+): { x: number; y: number; width: number } {
+  return alignTextNodeInFrame(node, frame, { topInset: minTopInset });
+}
+
+export function doRectsOverlap(
+  a: RectBox,
+  b: RectBox,
+  gap = FRAME_NODE_GAP
+): boolean {
+  return (
+    a.x < b.x + b.width + gap &&
+    a.x + a.width + gap > b.x &&
+    a.y < b.y + b.height + gap &&
+    a.y + a.height + gap > b.y
+  );
+}
+
+export function clampTextNodeWidthWithSiblings(
+  node: CanvasNode,
+  desiredWidth: number,
+  frame: CanvasFrame,
+  siblingNodes: readonly CanvasNode[],
+  getHeight: (n: CanvasNode) => number = (n) => estimateNodeHeight(n),
+  marginX = FRAME_TEXT_MARGIN_X,
+  gap = FRAME_NODE_GAP
+): number {
+  let maxW = clampTextNodeWidthInFrame(node.x, desiredWidth, frame, marginX);
+  const myH = getHeight({ ...node, width: maxW });
+  for (const s of siblingNodes) {
+    if (s.id === node.id) continue;
+    const sH = getHeight(s);
+    const verticalOverlap =
+      node.y < s.y + sH + gap && node.y + myH + gap > s.y;
+    if (verticalOverlap && s.x >= node.x + 40) {
+      const limit = Math.max(100, Math.floor(s.x - gap - node.x));
+      maxW = Math.min(maxW, limit);
+    }
+  }
+  return Math.max(100, maxW);
+}
+
+export function snapTextDragToFrameNodes(params: {
+  dragged: CanvasNode;
+  candidateX: number;
+  candidateY: number;
+  frame: CanvasFrame;
+  siblingNodes: readonly CanvasNode[];
+  getHeight?: (n: CanvasNode) => number;
+  snapThreshold?: number;
+}): {
+  x: number;
+  y: number;
+  width: number;
+  guideX: number | null;
+  guideY: number | null;
+  overlaps: boolean;
+} {
+  const {
+    dragged,
+    candidateX,
+    candidateY,
+    frame,
+    siblingNodes,
+    getHeight = (n) => estimateNodeHeight(n),
+    snapThreshold = 10,
+  } = params;
+
+  const baseClamped = alignTextNodeInFrame(
+    { ...dragged, x: candidateX, y: candidateY },
+    frame
+  );
+  const width = baseClamped.width;
+  const myH = getHeight({ ...dragged, width });
+
+  const minX = frame.x + FRAME_TEXT_MARGIN_X;
+  const maxX = Math.max(minX, frame.x + frame.width - width - FRAME_TEXT_MARGIN_X);
+  const effectiveTop = frame.height >= 90 ? frame.y + FRAME_HEADER_CLEARANCE : frame.y + 8;
+  const effectiveBottom = frame.height >= 90 ? FRAME_TEXT_MARGIN_BOTTOM : 8;
+  const availH = Math.max(28, frame.y + frame.height - effectiveBottom - effectiveTop);
+  const maxY = Math.max(effectiveTop, frame.y + frame.height - effectiveBottom - Math.min(myH, availH));
+
+  let snappedX = baseClamped.x;
+  let guideX: number | null = null;
+  let bestDx = snapThreshold + 1;
+
+  for (const s of siblingNodes) {
+    if (s.id === dragged.id) continue;
+    const sw = s.width || 248;
+    const xTargets: { x: number; guide: number }[] = [
+      { x: s.x, guide: s.x },
+      { x: Math.round(s.x + sw / 2 - width / 2), guide: Math.round(s.x + sw / 2) },
+      { x: Math.round(s.x + sw - width), guide: Math.round(s.x + sw) },
+    ];
+    for (const t of xTargets) {
+      if (t.x < minX || t.x > maxX) continue;
+      const dist = Math.abs(baseClamped.x - t.x);
+      if (dist < bestDx) {
+        bestDx = dist;
+        snappedX = t.x;
+        guideX = t.guide;
+      }
+    }
+  }
+
+  let snappedY = baseClamped.y;
+  let guideY: number | null = null;
+  let bestDy = snapThreshold + 1;
+
+  for (const s of siblingNodes) {
+    if (s.id === dragged.id) continue;
+    const sh = getHeight(s);
+    const yTargets: { y: number; guide: number }[] = [
+      { y: s.y, guide: s.y },
+      { y: Math.round(s.y + sh / 2 - myH / 2), guide: Math.round(s.y + sh / 2) },
+    ];
+    for (const t of yTargets) {
+      if (t.y < effectiveTop || t.y > maxY) continue;
+      const dist = Math.abs(baseClamped.y - t.y);
+      if (dist < bestDy) {
+        bestDy = dist;
+        snappedY = t.y;
+        guideY = t.guide;
+      }
+    }
+  }
+
+  const candidateRect: RectBox = {
+    x: snappedX,
+    y: snappedY,
+    width,
+    height: myH,
+  };
+  const overlaps = siblingNodes.some((s) => {
+    if (s.id === dragged.id) return false;
+    return doRectsOverlap(candidateRect, {
+      x: s.x,
+      y: s.y,
+      width: s.width || 248,
+      height: getHeight(s),
+    });
+  });
+
+  return {
+    x: snappedX,
+    y: snappedY,
+    width,
+    guideX,
+    guideY,
+    overlaps,
+  };
+}
+
+export function resolveNonOverlappingTextSlotInFrame(params: {
+  node: Pick<
+    CanvasNode,
+    | 'id'
+    | 'x'
+    | 'y'
+    | 'width'
+    | 'title'
+    | 'body'
+    | 'kind'
+    | 'style'
+    | 'symbols'
+    | 'tags'
+    | 'customAttributes'
+    | 'media'
+    | 'table'
+    | 'timestampStamp'
+  >;
+  desiredX: number;
+  desiredY: number;
+  frame: CanvasFrame;
+  siblingNodes: readonly CanvasNode[];
+  anchorNode?: CanvasNode | null;
+  preferAlignToAnchor?: boolean;
+  allowFrameExpand?: boolean;
+  getHeight?: (n: CanvasNode) => number;
+  gap?: number;
+}): {
+  x: number;
+  y: number;
+  width: number;
+  expandedFrameHeight?: number;
+  resolved: boolean;
+} {
+  const {
+    node,
+    desiredX,
+    desiredY,
+    frame,
+    siblingNodes,
+    anchorNode = null,
+    preferAlignToAnchor = false,
+    allowFrameExpand = false,
+    getHeight = (n) => estimateNodeHeight(n),
+    gap = FRAME_NODE_GAP,
+  } = params;
+
+  const others = siblingNodes.filter((s) => s.id !== node.id);
+  const maxBoxWidth = Math.max(100, Math.round(frame.width - FRAME_TEXT_MARGIN_X * 2));
+
+  let targetWidth = Math.max(100, Math.min(node.width || 240, maxBoxWidth));
+  if (preferAlignToAnchor && anchorNode) {
+    targetWidth = Math.max(
+      120,
+      Math.min(340, anchorNode.width || 248, maxBoxWidth)
+    );
+  }
+
+  const baseH = getHeight({ ...node, width: targetWidth } as CanvasNode);
+  const minX = frame.x + FRAME_TEXT_MARGIN_X;
+  const maxX = Math.max(minX, frame.x + frame.width - targetWidth - FRAME_TEXT_MARGIN_X);
+  const effectiveTop = frame.height >= 90 ? frame.y + FRAME_HEADER_CLEARANCE : frame.y + 8;
+  const effectiveBottom = frame.height >= 90 ? FRAME_TEXT_MARGIN_BOTTOM : 8;
+  const maxY = frame.y + frame.height - effectiveBottom - baseH;
+
+  const siblingRects = others.map((s) => ({
+    node: s,
+    rect: {
+      x: s.x,
+      y: s.y,
+      width: s.width || 248,
+      height: getHeight(s),
+    } as RectBox,
+  }));
+
+  const isValidInFrame = (
+    cx: number,
+    cy: number,
+    cw: number,
+    ch: number,
+    ignoreBottomBound = false
+  ): boolean => {
+    const localMaxX = Math.max(minX, frame.x + frame.width - cw - FRAME_TEXT_MARGIN_X);
+    if (cx < minX || cx > localMaxX) return false;
+    if (cy < effectiveTop) return false;
+    if (!ignoreBottomBound && cy + ch > frame.y + frame.height - effectiveBottom) {
+      return false;
+    }
+    const candidateRect: RectBox = { x: cx, y: cy, width: cw, height: ch };
+    return !siblingRects.some((sr) => doRectsOverlap(candidateRect, sr.rect, gap));
+  };
+
+  const clampX = (rawX: number, cw: number) => {
+    const localMaxX = Math.max(minX, frame.x + frame.width - cw - FRAME_TEXT_MARGIN_X);
+    return Math.round(Math.max(minX, Math.min(localMaxX, rawX)));
+  };
+
+  const clampY = (rawY: number, ch: number) => {
+    const localMaxY = Math.max(effectiveTop, frame.y + frame.height - effectiveBottom - ch);
+    return Math.round(Math.max(effectiveTop, Math.min(localMaxY, rawY)));
+  };
+
+  const anchorX = anchorNode ? clampX(anchorNode.x, targetWidth) : clampX(desiredX, targetWidth);
+  const candidates: { x: number; y: number; w: number; alignedBonus: number }[] = [];
+  const seen = new Set<string>();
+  const pushCandidate = (rx: number, ry: number, rw = targetWidth, alignedBonus = 0) => {
+    const x = clampX(rx, rw);
+    const y = Math.round(ry);
+    const key = `${x}:${y}:${rw}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ x, y, w: rw, alignedBonus });
+  };
+
+  if (preferAlignToAnchor && anchorNode) {
+    const aH = getHeight(anchorNode);
+    const aW = anchorNode.width || 248;
+    // 1. Aligned vertically below & above the anchor node (exact x alignment)
+    pushCandidate(anchorX, anchorNode.y + aH + gap, targetWidth, 50);
+    pushCandidate(anchorX, anchorNode.y - baseH - gap, targetWidth, 45);
+
+    // 2. Aligned vertically below the lowest sibling in the frame with same x
+    if (siblingRects.length > 0) {
+      const maxBottom = Math.max(...siblingRects.map((s) => s.rect.y + s.rect.height));
+      pushCandidate(anchorX, maxBottom + gap, targetWidth, 40);
+    }
+
+    // 3. Aligned side-by-side horizontally (same y as anchor)
+    const rightSpaceW = frame.x + frame.width - FRAME_TEXT_MARGIN_X - (anchorNode.x + aW + gap);
+    if (rightSpaceW >= 120) {
+      const sideW = Math.min(targetWidth, Math.floor(rightSpaceW));
+      pushCandidate(anchorNode.x + aW + gap, anchorNode.y, sideW, 30);
+    }
+    const leftSpaceW = anchorNode.x - gap - minX;
+    if (leftSpaceW >= 120) {
+      const sideW = Math.min(targetWidth, Math.floor(leftSpaceW));
+      pushCandidate(anchorNode.x - gap - sideW, anchorNode.y, sideW, 25);
+    }
+  } else {
+    // Preserve desired position first if valid & non-overlapping
+    const clX = clampX(desiredX, targetWidth);
+    const clY = clampY(desiredY, baseH);
+    pushCandidate(clX, clY, targetWidth, 100);
+  }
+
+  // Generate sejajar candidates around all siblings (above, below, left, right)
+  for (const sr of siblingRects) {
+    const s = sr.rect;
+    pushCandidate(s.x, s.y + s.height + gap, targetWidth, 25);
+    pushCandidate(s.x, s.y - baseH - gap, targetWidth, 20);
+    pushCandidate(desiredX, s.y + s.height + gap, targetWidth, 10);
+    pushCandidate(desiredX, s.y - baseH - gap, targetWidth, 10);
+
+    const sideRightW = frame.x + frame.width - FRAME_TEXT_MARGIN_X - (s.x + s.width + gap);
+    if (sideRightW >= 110) {
+      const w = Math.min(targetWidth, Math.floor(sideRightW));
+      pushCandidate(s.x + s.width + gap, s.y, w, 15);
+      pushCandidate(s.x + s.width + gap, desiredY, w, 5);
+    }
+    const sideLeftW = s.x - gap - minX;
+    if (sideLeftW >= 110) {
+      const w = Math.min(targetWidth, Math.floor(sideLeftW));
+      pushCandidate(s.x - gap - w, s.y, w, 15);
+      pushCandidate(s.x - gap - w, desiredY, w, 5);
+    }
+  }
+
+  // Scan clean vertical steps along anchorX and left frame margin
+  const xLanes = Array.from(
+    new Set([
+      anchorX,
+      minX,
+      maxX,
+      clampX(desiredX, targetWidth),
+      ...siblingRects.map((s) => clampX(s.rect.x, targetWidth)),
+    ])
+  );
+  const yStops = Array.from(
+    new Set([
+      effectiveTop,
+      ...siblingRects.map((s) => Math.round(s.rect.y)),
+      ...siblingRects.map((s) => Math.round(s.rect.y + s.rect.height + gap)),
+      ...siblingRects.map((s) => Math.round(s.rect.y - baseH - gap)),
+    ])
+  ).sort((a, b) => a - b);
+
+  for (const lx of xLanes) {
+    for (const ly of yStops) {
+      pushCandidate(lx, ly, targetWidth, lx === anchorX ? 12 : 0);
+    }
+  }
+
+  const valid = candidates.filter((c) => {
+    const ch = c.w === targetWidth ? baseH : getHeight({ ...node, width: c.w } as CanvasNode);
+    return isValidInFrame(c.x, c.y, c.w, ch, false);
+  });
+
+  if (valid.length > 0) {
+    if (preferAlignToAnchor) {
+      // Pick first valid candidate respecting anchor priority order
+      const best = valid[0];
+      return { x: best.x, y: best.y, width: best.w, resolved: true };
+    }
+    // For drag/edit resolution, pick closest valid slot to desired (x, y), breaking ties by alignment bonus
+    valid.sort((a, b) => {
+      const da = Math.hypot(a.x - desiredX, a.y - desiredY) - a.alignedBonus * 0.35;
+      const db = Math.hypot(b.x - desiredX, b.y - desiredY) - b.alignedBonus * 0.35;
+      return da - db;
+    });
+    const best = valid[0];
+    return { x: best.x, y: best.y, width: best.w, resolved: true };
+  }
+
+  // If frame lacks vertical room and expansion is allowed, expand frame height cleanly below all nodes
+  if (allowFrameExpand) {
+    const maxBottom =
+      siblingRects.length > 0
+        ? Math.max(...siblingRects.map((s) => s.rect.y + s.rect.height))
+        : effectiveTop - gap;
+    const placeX = anchorNode ? anchorX : clampX(desiredX, targetWidth);
+    const placeY = Math.round(Math.max(effectiveTop, maxBottom + gap));
+    const neededFrameHeight = Math.max(
+      frame.height,
+      Math.ceil(placeY + baseH + effectiveBottom - frame.y)
+    );
+    return {
+      x: placeX,
+      y: placeY,
+      width: targetWidth,
+      expandedFrameHeight: neededFrameHeight,
+      resolved: true,
+    };
+  }
+
+  // Fallback: stay clamped at desired if no siblings, else signal unresolved so caller can revert or keep min frame bounds
+  if (siblingRects.length === 0) {
+    const aligned = alignTextNodeInFrame(
+      { ...node, x: desiredX, y: desiredY, width: targetWidth },
+      frame
+    );
+    return { x: aligned.x, y: aligned.y, width: aligned.width, resolved: true };
+  }
+
+  return {
+    x: clampX(desiredX, targetWidth),
+    y: Math.round(Math.max(effectiveTop, Math.min(Math.max(effectiveTop, maxY), desiredY))),
+    width: targetWidth,
+    resolved: false,
+  };
+}
+
+export function snapNodeDragToSiblings(params: {
+  dragged: CanvasNode;
+  candidateX: number;
+  candidateY: number;
+  frame: CanvasFrame | null;
+  frameSiblings: readonly CanvasNode[];
+  allTextNodes: readonly CanvasNode[];
+  getHeight?: (n: CanvasNode) => number;
+  snapThreshold?: number;
+  gap?: number;
+}): {
+  x: number;
+  y: number;
+  guideX: number | null;
+  guideY: number | null;
+  overlapsText: boolean;
+} {
+  const {
+    dragged,
+    candidateX,
+    candidateY,
+    frame,
+    frameSiblings,
+    allTextNodes,
+    getHeight = (n) => estimateNodeHeight(n),
+    snapThreshold = 10,
+    gap = FRAME_NODE_GAP,
+  } = params;
+
+  const myW = dragged.width || 248;
+  const myH = getHeight(dragged);
+
+  // Snap candidates: frame siblings + nearby text nodes (prioritize alignment inside frame or close text nodes)
+  const snapSources =
+    frameSiblings.length > 0
+      ? frameSiblings
+      : allTextNodes.filter((t) => {
+          if (t.id === dragged.id) return false;
+          const th = getHeight(t);
+          return (
+            Math.abs(t.x - candidateX) <= 420 &&
+            Math.abs(t.y - candidateY) <= 320 + th
+          );
+        });
+
+  let snappedX = candidateX;
+  let guideX: number | null = null;
+  let bestDx = snapThreshold + 1;
+
+  for (const s of snapSources) {
+    if (s.id === dragged.id) continue;
+    const sw = s.width || 248;
+    const xTargets: { x: number; guide: number }[] = [
+      { x: s.x, guide: s.x },
+      { x: Math.round(s.x + sw / 2 - myW / 2), guide: Math.round(s.x + sw / 2) },
+      { x: Math.round(s.x + sw - myW), guide: Math.round(s.x + sw) },
+    ];
+    for (const t of xTargets) {
+      if (frame) {
+        const minX = frame.x + 8;
+        const maxX = Math.max(minX, frame.x + frame.width - myW - 8);
+        if (t.x < minX || t.x > maxX) continue;
+      }
+      const dist = Math.abs(candidateX - t.x);
+      if (dist < bestDx) {
+        bestDx = dist;
+        snappedX = t.x;
+        guideX = t.guide;
+      }
+    }
+  }
+
+  let snappedY = candidateY;
+  let guideY: number | null = null;
+  let bestDy = snapThreshold + 1;
+
+  for (const s of snapSources) {
+    if (s.id === dragged.id) continue;
+    const sh = getHeight(s);
+    const yTargets: { y: number; guide: number }[] = [
+      { y: s.y, guide: s.y },
+      { y: Math.round(s.y + sh / 2 - myH / 2), guide: Math.round(s.y + sh / 2) },
+    ];
+    for (const t of yTargets) {
+      if (frame) {
+        const minY = frame.y + (frame.height >= 90 ? FRAME_HEADER_CLEARANCE : 8);
+        const maxY = Math.max(minY, frame.y + frame.height - myH - 8);
+        if (t.y < minY || t.y > maxY) continue;
+      }
+      const dist = Math.abs(candidateY - t.y);
+      if (dist < bestDy) {
+        bestDy = dist;
+        snappedY = t.y;
+        guideY = t.guide;
+      }
+    }
+  }
+
+  const candidateRect: RectBox = {
+    x: snappedX,
+    y: snappedY,
+    width: myW,
+    height: myH,
+  };
+  const overlapsText = allTextNodes.some((t) => {
+    if (t.id === dragged.id) return false;
+    return doRectsOverlap(
+      candidateRect,
+      {
+        x: t.x,
+        y: t.y,
+        width: t.width || 240,
+        height: getHeight(t),
+      },
+      gap
+    );
+  });
+
+  return {
+    x: snappedX,
+    y: snappedY,
+    guideX,
+    guideY,
+    overlapsText,
+  };
+}
+
+export function resolveNonOverlappingNodeAgainstTexts(params: {
+  node: CanvasNode;
+  desiredX: number;
+  desiredY: number;
+  frame: CanvasFrame | null;
+  allTextNodes: readonly CanvasNode[];
+  frameSiblings?: readonly CanvasNode[];
+  getHeight?: (n: CanvasNode) => number;
+  gap?: number;
+}): {
+  x: number;
+  y: number;
+  resolved: boolean;
+  realigned: boolean;
+} {
+  const {
+    node,
+    desiredX,
+    desiredY,
+    frame,
+    allTextNodes,
+    frameSiblings = [],
+    getHeight = (n) => estimateNodeHeight(n),
+    gap = FRAME_NODE_GAP,
+  } = params;
+
+  const myW = node.width || 248;
+  const myH = getHeight(node);
+  const textRects = allTextNodes
+    .filter((t) => t.id !== node.id)
+    .map((t) => ({
+      node: t,
+      rect: {
+        x: t.x,
+        y: t.y,
+        width: t.width || 240,
+        height: getHeight(t),
+      } as RectBox,
+    }));
+
+  if (textRects.length === 0) {
+    return { x: desiredX, y: desiredY, resolved: true, realigned: false };
+  }
+
+  const desiredRect: RectBox = { x: desiredX, y: desiredY, width: myW, height: myH };
+  const collidesText = (rx: number, ry: number): boolean => {
+    const r: RectBox = { x: rx, y: ry, width: myW, height: myH };
+    return textRects.some((tr) => doRectsOverlap(r, tr.rect, gap));
+  };
+
+  if (!collidesText(desiredX, desiredY)) {
+    return { x: desiredX, y: desiredY, resolved: true, realigned: false };
+  }
+
+  const otherFrameSiblings = frameSiblings
+    .filter((s) => s.id !== node.id && s.kind !== 'text')
+    .map((s) => ({
+      x: s.x,
+      y: s.y,
+      width: s.width || 248,
+      height: getHeight(s),
+    }));
+
+  const isInsideFrame = (rx: number, ry: number): boolean => {
+    if (!frame) return true;
+    const minX = frame.x + FRAME_TEXT_MARGIN_X;
+    const maxX = frame.x + frame.width - myW - FRAME_TEXT_MARGIN_X;
+    const minY = frame.y + (frame.height >= 90 ? FRAME_HEADER_CLEARANCE : 8);
+    const maxY = frame.y + frame.height - myH - FRAME_TEXT_MARGIN_BOTTOM;
+    if (maxX < minX || maxY < minY) {
+      const cx = rx + myW / 2;
+      const cy = ry + myH / 2;
+      return (
+        cx >= frame.x &&
+        cx <= frame.x + frame.width &&
+        cy >= frame.y &&
+        cy <= frame.y + frame.height
+      );
+    }
+    return rx >= minX && rx <= maxX && ry >= minY && ry <= maxY;
+  };
+
+  const isCleanCandidate = (rx: number, ry: number): boolean => {
+    if (!isInsideFrame(rx, ry)) return false;
+    if (collidesText(rx, ry)) return false;
+    const r: RectBox = { x: rx, y: ry, width: myW, height: myH };
+    return !otherFrameSiblings.some((sr) => doRectsOverlap(r, sr, gap));
+  };
+
+  const touchingTexts = textRects.filter((tr) => doRectsOverlap(desiredRect, tr.rect, gap));
+  const candidates: { x: number; y: number }[] = [];
+  const seen = new Set<string>();
+  const push = (rx: number, ry: number) => {
+    const x = Math.round(rx);
+    const y = Math.round(ry);
+    const key = `${x}:${y}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ x, y });
+  };
+
+  for (const tr of touchingTexts) {
+    const t = tr.rect;
+    // Sejajar above & below the overlapped Input Teks
+    push(t.x, t.y - myH - gap);
+    push(t.x, t.y + t.height + gap);
+    push(desiredX, t.y - myH - gap);
+    push(desiredX, t.y + t.height + gap);
+    // Side-by-side left & right of the overlapped Input Teks
+    push(t.x - myW - gap, t.y);
+    push(t.x + t.width + gap, t.y);
+    push(t.x - myW - gap, desiredY);
+    push(t.x + t.width + gap, desiredY);
+  }
+
+  // Also scan clean stops inside frame if frame exists
+  if (frame) {
+    const minX = frame.x + FRAME_TEXT_MARGIN_X;
+    const minY = frame.y + (frame.height >= 90 ? FRAME_HEADER_CLEARANCE : 8);
+    const xLanes = [desiredX, minX, ...textRects.map((t) => t.rect.x)];
+    const yStops = [
+      minY,
+      ...textRects.map((t) => t.rect.y - myH - gap),
+      ...textRects.map((t) => t.rect.y + t.rect.height + gap),
+    ];
+    for (const lx of xLanes) {
+      for (const ly of yStops) {
+        push(lx, ly);
+      }
+    }
+  }
+
+  const valid = candidates.filter((c) => isCleanCandidate(c.x, c.y));
+  if (valid.length > 0) {
+    valid.sort(
+      (a, b) =>
+        Math.hypot(a.x - desiredX, a.y - desiredY) -
+        Math.hypot(b.x - desiredX, b.y - desiredY)
+    );
+    return { x: valid[0].x, y: valid[0].y, resolved: true, realigned: true };
+  }
+
+  return { x: desiredX, y: desiredY, resolved: false, realigned: false };
+}
+
+
+
+
 

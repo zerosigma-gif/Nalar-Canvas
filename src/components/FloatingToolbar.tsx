@@ -4,6 +4,7 @@ import {
   Hand,
   Link2,
   PlusSquare,
+  Type,
   Table2,
   ImagePlus,
   StickyNote,
@@ -21,6 +22,7 @@ interface FloatingToolbarProps {
   canRedo: boolean;
   onSelectTool: (t: InteractionTool) => void;
   onAddFloatingNode: () => void;
+  onAddTextNode: () => void;
   onAddTableNode: () => void;
   onAddMediaNode: () => void;
   onAddStickyNote: () => void;
@@ -35,6 +37,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   canRedo,
   onSelectTool,
   onAddFloatingNode,
+  onAddTextNode,
   onAddTableNode,
   onAddMediaNode,
   onAddStickyNote,
@@ -106,6 +109,16 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
         >
           <PlusSquare className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onAddTextNode}
+          title="Input Teks di Dalam Frame (T)"
+          aria-label="Input Teks di Dalam Frame"
+          className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+        >
+          <Type className="w-4 h-4" />
         </button>
 
         <button
@@ -265,6 +278,18 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      onAddTextNode();
+                      setMobileOpen(false);
+                    }}
+                    title="Input Teks di Dalam Frame"
+                    className="min-h-[44px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-2"
+                  >
+                    <Type className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span>Input Teks</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       onAddTableNode();
                       setMobileOpen(false);
                     }}
@@ -301,10 +326,10 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
                       onAddFrame();
                       setMobileOpen(false);
                     }}
-                    className="col-span-2 min-h-[44px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2"
+                    className="min-h-[44px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-2"
                   >
                     <Frame className="w-4 h-4 text-blue-600 shrink-0" />
-                    <span>Frame Grup (Kelompokkan Node)</span>
+                    <span>Frame Grup</span>
                   </button>
                 </div>
               </div>
