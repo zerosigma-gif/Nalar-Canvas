@@ -207,6 +207,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
   }, []);
 
+  const canInteractWithEdges =
+    !isPresenting && !isDraggingCanvas && tool !== 'pan' && !spacePressed;
+
+  React.useEffect(() => {
+    if (!canInteractWithEdges) {
+      setHoveredEdgeId(null);
+      setHoveredDeleteEdgeId(null);
+    }
+  }, [canInteractWithEdges]);
+
   // Compute collapsed subtrees and collapsed frames so hidden contents do not render
   const { nonCollapsedNodes, visibleNodes, childCounts } = useMemo(() => {
     const childrenByParent = new Map<string, string[]>();
@@ -887,7 +897,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onPointerLeave={() => onCursorMove(null)}
+      onPointerLeave={() => {
+        onCursorMove(null);
+        setHoveredEdgeId(null);
+        setHoveredDeleteEdgeId(null);
+      }}
       style={{
         backgroundImage: `radial-gradient(circle, ${dotColor} 1.15px, transparent 1.15px)`,
         backgroundSize: `${gridSize}px ${gridSize}px`,
@@ -1350,13 +1364,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             const hasCrossing = crossingFrames.length > 0;
             const edgeMaskId = `edge-frame-mask-${edge.id}`;
 
-            const isHovered = hoveredEdgeId === edge.id;
-            const isDeleteHovered = hoveredDeleteEdgeId === edge.id;
+            const isHovered = canInteractWithEdges && hoveredEdgeId === edge.id;
+            const isDeleteHovered =
+              canInteractWithEdges && hoveredDeleteEdgeId === edge.id;
+            const showDeleteButton =
+              canInteractWithEdges && Boolean(pathD) && (isHovered || isDeleteHovered);
             const isSelectedEdge = selectedEdgeId === edge.id;
             const edgeStrokeColor = edge.color || '#64748B';
 
             return (
-              <g key={edge.id} className="pointer-events-auto">
+              <g
+                key={edge.id}
+                className="pointer-events-none"
+                onMouseLeave={() => {
+                  setHoveredEdgeId((prev) => (prev === edge.id ? null : prev));
+                  setHoveredDeleteEdgeId((prev) => (prev === edge.id ? null : prev));
+                }}
+              >
                 {hasCrossing && (
                   <>
                     <defs>
@@ -1411,16 +1435,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     fill="none"
                     stroke="transparent"
                     strokeWidth={16}
-                    className={isPresenting ? 'pointer-events-none' : 'cursor-pointer'}
-                    onMouseEnter={() => setHoveredEdgeId(edge.id)}
-                    onMouseLeave={() => setHoveredEdgeId(null)}
+                    style={{ pointerEvents: canInteractWithEdges ? 'stroke' : 'none' }}
+                    className={canInteractWithEdges ? 'cursor-pointer' : 'pointer-events-none'}
+                    onMouseEnter={() => {
+                      if (canInteractWithEdges) setHoveredEdgeId(edge.id);
+                    }}
+                    onMouseMove={() => {
+                      if (canInteractWithEdges && hoveredEdgeId !== edge.id) {
+                        setHoveredEdgeId(edge.id);
+                      }
+                    }}
                     onPointerDown={(e) => {
-                      if (!isPresenting && tool !== 'pan' && !spacePressed && e.button === 0) {
+                      if (canInteractWithEdges && e.button === 0) {
                         e.stopPropagation();
                       }
                     }}
                     onClick={(e) => {
-                      if (!isPresenting && tool !== 'pan' && !spacePressed) {
+                      if (canInteractWithEdges) {
                         e.stopPropagation();
                         onSelectEdge(edge.id);
                       }
@@ -1458,8 +1489,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   )}
                 </g>
 
-                {/* Always-accessible line trash can icon button on connecting line (positioned outside unrelated frames) */}
-                {!isPresenting && (
+                {/* Line trash can icon button appears only when specifically hovering this connecting line */}
+                {showDeleteButton && (
                   <g
                     role="button"
                     tabIndex={0}
@@ -1471,17 +1502,28 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
+                      setHoveredEdgeId(null);
+                      setHoveredDeleteEdgeId(null);
                       onDeleteEdge(edge.id);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         e.stopPropagation();
+                        setHoveredEdgeId(null);
+                        setHoveredDeleteEdgeId(null);
                         onDeleteEdge(edge.id);
                       }
                     }}
-                    onMouseEnter={() => setHoveredDeleteEdgeId(edge.id)}
-                    onMouseLeave={() => setHoveredDeleteEdgeId(null)}
+                    onMouseEnter={() => {
+                      if (canInteractWithEdges) {
+                        setHoveredEdgeId(edge.id);
+                        setHoveredDeleteEdgeId(edge.id);
+                      }
+                    }}
+                    onMouseLeave={() =>
+                      setHoveredDeleteEdgeId((prev) => (prev === edge.id ? null : prev))
+                    }
                     className="cursor-pointer"
                   >
                     <title>Hapus garis penghubung</title>
