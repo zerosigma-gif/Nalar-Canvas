@@ -1378,6 +1378,11 @@ export default function App() {
     setSelectedNodeId(node.id);
   }, [commitBoardChange, getViewportCenterWorld]);
 
+  const handleAddMediaNode = useCallback(() => {
+    setPendingMediaNewNode(true);
+    setMediaModalNodeId('__new__');
+  }, []);
+
   const handleMoveNode = useCallback(
     (nodeId: string, x: number, y: number, commit = false) => {
       if (commit) {
@@ -2753,12 +2758,23 @@ export default function App() {
         return;
       }
 
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (showTemplates || showCollab || showEncryption || Boolean(mediaModalNodeId)) {
+        return;
+      }
+
       if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
         handleStartPresentation();
       }
-      if (e.key === 'v' || e.key === 'V') setTool('select');
-      if (e.key === 'h' || e.key === 'H') setTool('pan');
+      if (e.key === 'v' || e.key === 'V') {
+        setTool('select');
+        setConnectSourceId(null);
+      }
+      if (e.key === 'h' || e.key === 'H') {
+        setTool('pan');
+        setConnectSourceId(null);
+      }
       if (e.key === 'c' || e.key === 'C') setTool('connect');
       if (e.key === 'n' || e.key === 'N') {
         e.preventDefault();
@@ -2767,6 +2783,18 @@ export default function App() {
       if (e.key === 't' || e.key === 'T') {
         e.preventDefault();
         handleAddTextNode();
+      }
+      if (e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        handleAddTableNode();
+      }
+      if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        handleAddMediaNode();
+      }
+      if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        handleAddStickyNote();
       }
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
@@ -2804,6 +2832,9 @@ export default function App() {
   }, [
     handleAddFloatingNode,
     handleAddFrame,
+    handleAddMediaNode,
+    handleAddStickyNote,
+    handleAddTableNode,
     handleAddTextNode,
     handleDeleteEdge,
     handleDeleteFrame,
@@ -2819,9 +2850,13 @@ export default function App() {
     handleZoomIn,
     handleZoomOut,
     isPresenting,
+    mediaModalNodeId,
     selectedEdgeId,
     selectedFrameId,
     selectedNodeId,
+    showCollab,
+    showEncryption,
+    showTemplates,
   ]);
 
   // E2EE & Server Access Controls
@@ -3591,10 +3626,7 @@ export default function App() {
           onAddFloatingNode={handleAddFloatingNode}
           onAddTextNode={handleAddTextNode}
           onAddTableNode={handleAddTableNode}
-          onAddMediaNode={() => {
-            setPendingMediaNewNode(true);
-            setMediaModalNodeId('__new__');
-          }}
+          onAddMediaNode={handleAddMediaNode}
           onAddStickyNote={handleAddStickyNote}
           onAddFrame={handleAddFrame}
           onUndo={handleUndo}
