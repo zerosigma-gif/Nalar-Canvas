@@ -78,6 +78,18 @@ export const NODE_TEXT_COLORS = [
   '#FFFFFF',
 ];
 
+export const NODE_TEXT_COLOR_NAMES: Record<string, string> = {
+  '#0F172A': 'Hitam Tinta',
+  '#475569': 'Abu-abu Slate',
+  '#1E40AF': 'Biru Tua',
+  '#047857': 'Hijau Zamrud',
+  '#B45309': 'Amber Tua',
+  '#B91C1C': 'Merah Marun',
+  '#6D28D9': 'Ungu Violet',
+  '#0F766E': 'Teal Tua',
+  '#FFFFFF': 'Putih',
+};
+
 export const NODE_SURFACE_COLORS = [
   { name: 'Putih Bersih', value: '#FFFFFF' },
   { name: 'Batu Halus', value: '#F8FAFC' },
@@ -99,6 +111,18 @@ export const ACCENT_COLORS = [
   '#475569',
 ];
 
+export const ACCENT_COLOR_NAMES: Record<string, string> = {
+  '#64748B': 'Abu-abu Garis',
+  '#2563EB': 'Biru Fokus',
+  '#059669': 'Hijau Zamrud',
+  '#D97706': 'Amber Hangat',
+  '#DC2626': 'Merah Tegas',
+  '#7C3AED': 'Ungu Violet',
+  '#0891B2': 'Biru Sian',
+  '#475569': 'Abu-abu Netral',
+  '#E11D48': 'Mawar',
+};
+
 export const FRAME_COLOR_PRESETS = [
   { name: 'Biru Fokus', value: '#2563EB' },
   { name: 'Zamrud', value: '#059669' },
@@ -108,6 +132,22 @@ export const FRAME_COLOR_PRESETS = [
   { name: 'Mawar', value: '#E11D48' },
   { name: 'Batu Netral', value: '#475569' },
 ];
+
+export function getColorDisplayName(
+  color: string,
+  context: 'text' | 'surface' | 'accent' = 'accent'
+): string {
+  const upper = color.trim().toUpperCase();
+  if (upper === 'TRANSPARENT') return 'Transparan';
+  if (context === 'text') {
+    return NODE_TEXT_COLOR_NAMES[upper] ?? ACCENT_COLOR_NAMES[upper] ?? upper;
+  }
+  if (context === 'surface') {
+    const match = NODE_SURFACE_COLORS.find((s) => s.value.toUpperCase() === upper);
+    if (match) return match.name;
+  }
+  return ACCENT_COLOR_NAMES[upper] ?? NODE_TEXT_COLOR_NAMES[upper] ?? upper;
+}
 
 export const NODE_TAG_PRESETS = [
   'Pro / Mendukung',

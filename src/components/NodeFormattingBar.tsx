@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bold,
   Italic,
@@ -30,6 +30,7 @@ import {
   NODE_SURFACE_COLORS,
   NODE_TEXT_COLORS,
   createDefaultTable,
+  getColorDisplayName,
   resolveBodyStyle,
 } from '../utils/templates';
 import { NodeAttributesPopover } from './NodeAttributesPopover';
@@ -88,13 +89,90 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
   const [showEdgeColorMenu, setShowEdgeColorMenu] = useState(false);
   const [showSymbolMenu, setShowSymbolMenu] = useState(false);
   const [showAttributeMenu, setShowAttributeMenu] = useState(false);
+  const [colorPopup, setColorPopup] = useState<{
+    id: string;
+    name: string;
+    swatch: string;
+    isTransparent?: boolean;
+    left: number;
+    top: number;
+  } | null>(null);
+
+  const showColorPopup = useCallback(
+    (
+      el: HTMLElement,
+      info: { id: string; name: string; swatch: string; isTransparent?: boolean }
+    ) => {
+      const rect = el.getBoundingClientRect();
+      const clampedLeft = Math.max(
+        76,
+        Math.min(window.innerWidth - 76, rect.left + rect.width / 2)
+      );
+      setColorPopup({
+        ...info,
+        left: clampedLeft,
+        top: Math.max(44, rect.top - 8),
+      });
+    },
+    []
+  );
+
+  const hideColorPopup = useCallback((id?: string) => {
+    setColorPopup((prev) => {
+      if (!prev) return null;
+      if (id && prev.id !== id) return prev;
+      return null;
+    });
+  }, []);
 
   useEffect(() => {
     setShowColorMenu(false);
     setShowEdgeColorMenu(false);
     setShowSymbolMenu(false);
     setShowAttributeMenu(false);
+    setColorPopup(null);
   }, [node?.id, selectedEdge?.id]);
+
+  useEffect(() => {
+    if (!showColorMenu && !showEdgeColorMenu && !selectedEdge) {
+      setColorPopup(null);
+    }
+  }, [selectedEdge, showColorMenu, showEdgeColorMenu]);
+
+  const colorPopupNode = colorPopup ? (
+    <div
+      role="tooltip"
+      style={{ left: `${colorPopup.left}px`, top: `${colorPopup.top}px` }}
+      className="fixed -translate-x-1/2 -translate-y-full z-50 pointer-events-none flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white text-slate-950 border border-slate-200/90 shadow-[0_8px_24px_-4px_rgba(15,23,42,0.14),0_2px_6px_-1px_rgba(15,23,42,0.06)] whitespace-nowrap"
+    >
+      <span
+        aria-hidden="true"
+        className="absolute left-1/2 -bottom-1 -translate-x-1/2 w-2 h-2 rotate-45 bg-white border-r border-b border-slate-200/90"
+      />
+      {colorPopup.isTransparent ? (
+        <span
+          aria-hidden="true"
+          className="relative w-3 h-3 rounded-full border border-slate-300 bg-white overflow-hidden shrink-0"
+        >
+          <span className="absolute inset-0 block bg-[linear-gradient(135deg,transparent_42%,#EF4444_42%,#EF4444_58%,transparent_58%)]" />
+        </span>
+      ) : (
+        <span
+          aria-hidden="true"
+          style={{ backgroundColor: colorPopup.swatch }}
+          className="w-3 h-3 rounded-full border border-slate-300/80 shrink-0"
+        />
+      )}
+      <span className="text-xs font-medium tracking-[-0.01em] text-slate-950">
+        {colorPopup.name}
+      </span>
+      {!colorPopup.isTransparent && (
+        <span className="px-1.5 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200/80 text-[10px] font-mono uppercase leading-none">
+          {colorPopup.swatch}
+        </span>
+      )}
+    </div>
+  ) : null;
 
   const nodeTitleMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -116,11 +194,15 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
     const targetLabel = nodeTitleMap.get(selectedEdge.targetId) || 'Node Tujuan';
 
     return (
-      <div
-        className="fixed top-16 left-3 right-3 md:left-[calc(50%+30px)] md:right-auto md:-translate-x-1/2 z-30 mx-auto md:mx-0 w-fit max-w-[calc(100vw-24px)] md:max-w-[calc(100vw-112px)] rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-md"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-2 px-2.5 py-1.5 overflow-x-auto">
+      <>
+        <div
+          className="fixed top-16 left-3 right-3 md:left-[calc(50%+30px)] md:right-auto md:-translate-x-1/2 z-30 mx-auto md:mx-0 w-fit max-w-[calc(100vw-24px)] md:max-w-[calc(100vw-112px)] rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-md"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div
+            className="flex items-center gap-2 px-2.5 py-1.5 overflow-x-auto"
+            onScroll={() => hideColorPopup()}
+          >
           <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 shrink-0">
             <Spline className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             <span className="max-w-[96px] sm:max-w-[140px] truncate">{sourceLabel}</span>
@@ -149,21 +231,40 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
 
           {/* Quick Preset Swatches */}
           <div className="flex items-center gap-1 shrink-0">
-            {CONNECTOR_PRESET_COLORS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => onUpdateEdgesColor([selectedEdge.id], c, false)}
-                style={{ backgroundColor: c }}
-                title={`Ubah warna garis ke ${c}`}
-                aria-label={`Ubah warna garis ke ${c}`}
-                className={`w-5 h-5 rounded-md border transition-transform hover:scale-110 shrink-0 ${
-                  activeColor.toLowerCase() === c.toLowerCase()
-                    ? 'ring-2 ring-offset-1 ring-blue-500 border-white dark:ring-offset-slate-900'
-                    : 'border-slate-300/60 dark:border-slate-700'
-                }`}
-              />
-            ))}
+            {CONNECTOR_PRESET_COLORS.map((c) => {
+              const colorName = getColorDisplayName(c, 'accent');
+              const popupId = `edge-inline-${c}`;
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => onUpdateEdgesColor([selectedEdge.id], c, false)}
+                  onMouseEnter={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: popupId,
+                      name: colorName,
+                      swatch: c,
+                    })
+                  }
+                  onMouseLeave={() => hideColorPopup(popupId)}
+                  onFocus={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: popupId,
+                      name: colorName,
+                      swatch: c,
+                    })
+                  }
+                  onBlur={() => hideColorPopup(popupId)}
+                  style={{ backgroundColor: c }}
+                  aria-label={`Ubah warna garis ke ${colorName}`}
+                  className={`w-5 h-5 rounded-md border transition-transform hover:scale-110 shrink-0 ${
+                    activeColor.toLowerCase() === c.toLowerCase()
+                      ? 'ring-2 ring-offset-1 ring-blue-500 border-white dark:ring-offset-slate-900'
+                      : 'border-slate-300/60 dark:border-slate-700'
+                  }`}
+                />
+              );
+            })}
           </div>
 
           <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
@@ -187,8 +288,10 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           >
             <X className="w-3.5 h-3.5" />
           </button>
+          </div>
         </div>
-      </div>
+        {colorPopupNode}
+      </>
     );
   }
 
@@ -779,10 +882,10 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           />
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed top-[120px] left-1/2 -translate-x-1/2 w-72 max-w-[calc(100vw-24px)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-3.5 z-40 space-y-3"
+            className="fixed top-[120px] left-1/2 -translate-x-1/2 w-80 max-w-[calc(100vw-24px)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-3.5 z-40 space-y-3"
           >
             <div>
-              <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                   Warna Huruf ({targetLabel})
                 </span>
@@ -790,29 +893,66 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
                   type="color"
                   value={activeStyle.color || '#0F172A'}
                   onChange={(e) => updateStyle({ color: e.target.value })}
-                  className="w-6 h-5 cursor-pointer rounded border-0 bg-transparent"
-                  title={`Pilih Warna Huruf ${targetLabel} Kustom`}
+                  onMouseEnter={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: 'custom-text-color',
+                      name: 'Warna Huruf Kustom',
+                      swatch: activeStyle.color || '#0F172A',
+                    })
+                  }
+                  onMouseLeave={() => hideColorPopup('custom-text-color')}
+                  onFocus={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: 'custom-text-color',
+                      name: 'Warna Huruf Kustom',
+                      swatch: activeStyle.color || '#0F172A',
+                    })
+                  }
+                  onBlur={() => hideColorPopup('custom-text-color')}
+                  className="w-6 h-5 p-0 shrink-0 cursor-pointer rounded border-0 bg-transparent"
+                  aria-label={`Pilih Warna Huruf ${targetLabel} Kustom`}
                 />
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {NODE_TEXT_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => updateStyle({ color: c })}
-                    style={{ backgroundColor: c }}
-                    className={`w-6 h-6 rounded-md border ${
-                      (activeStyle.color || '#0F172A').toLowerCase() === c.toLowerCase()
-                        ? 'ring-2 ring-blue-500 border-white'
-                        : 'border-slate-300 dark:border-slate-700'
-                    }`}
-                  />
-                ))}
+                {NODE_TEXT_COLORS.map((c) => {
+                  const colorName = getColorDisplayName(c, 'text');
+                  const popupId = `text-${c}`;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => updateStyle({ color: c })}
+                      onMouseEnter={(e) =>
+                        showColorPopup(e.currentTarget, {
+                          id: popupId,
+                          name: colorName,
+                          swatch: c,
+                        })
+                      }
+                      onMouseLeave={() => hideColorPopup(popupId)}
+                      onFocus={(e) =>
+                        showColorPopup(e.currentTarget, {
+                          id: popupId,
+                          name: colorName,
+                          swatch: c,
+                        })
+                      }
+                      onBlur={() => hideColorPopup(popupId)}
+                      style={{ backgroundColor: c }}
+                      aria-label={`Warna huruf ${colorName}`}
+                      className={`w-6 h-6 rounded-md border transition-transform hover:scale-110 ${
+                        (activeStyle.color || '#0F172A').toLowerCase() === c.toLowerCase()
+                          ? 'ring-2 ring-blue-500 border-white'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                  );
+                })}
               </div>
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                   {isTextNode ? 'Warna Latar Teks' : 'Warna Latar Kartu'}
                 </span>
@@ -824,17 +964,56 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
                       : '#FFFFFF'
                   }
                   onChange={(e) => onUpdateNode(node.id, { surfaceColor: e.target.value })}
-                  className="w-6 h-5 cursor-pointer rounded border-0 bg-transparent"
-                  title={isTextNode ? 'Pilih Warna Latar Teks Kustom' : 'Pilih Warna Latar Kartu Kustom'}
+                  onMouseEnter={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: 'custom-surface-color',
+                      name: isTextNode ? 'Warna Latar Teks Kustom' : 'Warna Latar Kartu Kustom',
+                      swatch:
+                        node.surfaceColor && node.surfaceColor !== 'transparent'
+                          ? node.surfaceColor
+                          : '#FFFFFF',
+                    })
+                  }
+                  onMouseLeave={() => hideColorPopup('custom-surface-color')}
+                  onFocus={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: 'custom-surface-color',
+                      name: isTextNode ? 'Warna Latar Teks Kustom' : 'Warna Latar Kartu Kustom',
+                      swatch:
+                        node.surfaceColor && node.surfaceColor !== 'transparent'
+                          ? node.surfaceColor
+                          : '#FFFFFF',
+                    })
+                  }
+                  onBlur={() => hideColorPopup('custom-surface-color')}
+                  className="w-6 h-5 p-0 shrink-0 cursor-pointer rounded border-0 bg-transparent"
+                  aria-label={isTextNode ? 'Pilih Warna Latar Teks Kustom' : 'Pilih Warna Latar Kartu Kustom'}
                 />
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  title="Transparan"
                   aria-label="Latar Transparan"
                   onClick={() => onUpdateNode(node.id, { surfaceColor: 'transparent' })}
-                  className={`relative w-6 h-6 rounded-md border overflow-hidden bg-white dark:bg-slate-900 ${
+                  onMouseEnter={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: 'surface-transparent',
+                      name: 'Transparan',
+                      swatch: 'transparent',
+                      isTransparent: true,
+                    })
+                  }
+                  onMouseLeave={() => hideColorPopup('surface-transparent')}
+                  onFocus={(e) =>
+                    showColorPopup(e.currentTarget, {
+                      id: 'surface-transparent',
+                      name: 'Transparan',
+                      swatch: 'transparent',
+                      isTransparent: true,
+                    })
+                  }
+                  onBlur={() => hideColorPopup('surface-transparent')}
+                  className={`relative w-6 h-6 rounded-md border overflow-hidden bg-white dark:bg-slate-900 transition-transform hover:scale-110 ${
                     (node.surfaceColor || (isTextNode ? 'transparent' : '#FFFFFF')).toLowerCase() ===
                     'transparent'
                       ? 'ring-2 ring-blue-500 border-blue-400'
@@ -843,27 +1022,46 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
                 >
                   <span className="absolute inset-0 block bg-[linear-gradient(135deg,transparent_45%,#EF4444_45%,#EF4444_55%,transparent_55%)]" />
                 </button>
-                {NODE_SURFACE_COLORS.map((s) => (
-                  <button
-                    key={s.value}
-                    type="button"
-                    title={s.name}
-                    onClick={() => onUpdateNode(node.id, { surfaceColor: s.value })}
-                    style={{ backgroundColor: s.value }}
-                    className={`w-6 h-6 rounded-md border ${
-                      (node.surfaceColor || (isTextNode ? 'transparent' : '#FFFFFF')).toLowerCase() ===
-                      s.value.toLowerCase()
-                        ? 'ring-2 ring-blue-500 border-white'
-                        : 'border-slate-300 dark:border-slate-700'
-                    }`}
-                  />
-                ))}
+                {NODE_SURFACE_COLORS.map((s) => {
+                  const popupId = `surface-${s.value}`;
+                  return (
+                    <button
+                      key={s.value}
+                      type="button"
+                      aria-label={s.name}
+                      onClick={() => onUpdateNode(node.id, { surfaceColor: s.value })}
+                      onMouseEnter={(e) =>
+                        showColorPopup(e.currentTarget, {
+                          id: popupId,
+                          name: s.name,
+                          swatch: s.value,
+                        })
+                      }
+                      onMouseLeave={() => hideColorPopup(popupId)}
+                      onFocus={(e) =>
+                        showColorPopup(e.currentTarget, {
+                          id: popupId,
+                          name: s.name,
+                          swatch: s.value,
+                        })
+                      }
+                      onBlur={() => hideColorPopup(popupId)}
+                      style={{ backgroundColor: s.value }}
+                      className={`w-6 h-6 rounded-md border transition-transform hover:scale-110 ${
+                        (node.surfaceColor || (isTextNode ? 'transparent' : '#FFFFFF')).toLowerCase() ===
+                        s.value.toLowerCase()
+                          ? 'ring-2 ring-blue-500 border-white'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                  );
+                })}
               </div>
             </div>
 
             {!isTextNode && (
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                     Aksen Kartu &amp; Cabang
                   </span>
@@ -871,24 +1069,61 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
                     type="color"
                     value={node.accentColor || '#2563EB'}
                     onChange={(e) => onUpdateNode(node.id, { accentColor: e.target.value })}
-                    className="w-6 h-5 cursor-pointer rounded border-0 bg-transparent"
-                    title="Pilih Warna Aksen Kustom"
+                    onMouseEnter={(e) =>
+                      showColorPopup(e.currentTarget, {
+                        id: 'custom-accent-color',
+                        name: 'Warna Aksen Kustom',
+                        swatch: node.accentColor || '#2563EB',
+                      })
+                    }
+                    onMouseLeave={() => hideColorPopup('custom-accent-color')}
+                    onFocus={(e) =>
+                      showColorPopup(e.currentTarget, {
+                        id: 'custom-accent-color',
+                        name: 'Warna Aksen Kustom',
+                        swatch: node.accentColor || '#2563EB',
+                      })
+                    }
+                    onBlur={() => hideColorPopup('custom-accent-color')}
+                    className="w-6 h-5 p-0 shrink-0 cursor-pointer rounded border-0 bg-transparent"
+                    aria-label="Pilih Warna Aksen Kustom"
                   />
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {ACCENT_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => onUpdateNode(node.id, { accentColor: c })}
-                      style={{ backgroundColor: c }}
-                      className={`w-6 h-6 rounded-md border ${
-                        (node.accentColor || '#2563EB').toLowerCase() === c.toLowerCase()
-                          ? 'ring-2 ring-offset-1 ring-blue-500 border-white'
-                          : 'border-transparent'
-                      }`}
-                    />
-                  ))}
+                  {ACCENT_COLORS.map((c) => {
+                    const colorName = getColorDisplayName(c, 'accent');
+                    const popupId = `accent-${c}`;
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => onUpdateNode(node.id, { accentColor: c })}
+                        onMouseEnter={(e) =>
+                          showColorPopup(e.currentTarget, {
+                            id: popupId,
+                            name: colorName,
+                            swatch: c,
+                          })
+                        }
+                        onMouseLeave={() => hideColorPopup(popupId)}
+                        onFocus={(e) =>
+                          showColorPopup(e.currentTarget, {
+                            id: popupId,
+                            name: colorName,
+                            swatch: c,
+                          })
+                        }
+                        onBlur={() => hideColorPopup(popupId)}
+                        style={{ backgroundColor: c }}
+                        aria-label={`Aksen ${colorName}`}
+                        className={`w-6 h-6 rounded-md border transition-transform hover:scale-110 ${
+                          (node.accentColor || '#2563EB').toLowerCase() === c.toLowerCase()
+                            ? 'ring-2 ring-offset-1 ring-blue-500 border-white'
+                            : 'border-transparent'
+                        }`}
+                      />
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -954,21 +1189,40 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
-                    {CONNECTOR_PRESET_COLORS.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => onUpdateEdgesColor(connectedEdgeIds, c, false)}
-                        style={{ backgroundColor: c }}
-                        title={`Terapkan warna ${c}`}
-                        aria-label={`Terapkan warna ${c}`}
-                        className={`w-6 h-6 rounded-md border transition-transform hover:scale-105 ${
-                          primaryEdgeColor.toLowerCase() === c.toLowerCase()
-                            ? 'ring-2 ring-offset-1 ring-blue-500 border-white dark:ring-offset-slate-900'
-                            : 'border-slate-300/60 dark:border-slate-700'
-                        }`}
-                      />
-                    ))}
+                    {CONNECTOR_PRESET_COLORS.map((c) => {
+                      const colorName = getColorDisplayName(c, 'accent');
+                      const popupId = `edge-menu-${c}`;
+                      return (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => onUpdateEdgesColor(connectedEdgeIds, c, false)}
+                          onMouseEnter={(e) =>
+                            showColorPopup(e.currentTarget, {
+                              id: popupId,
+                              name: colorName,
+                              swatch: c,
+                            })
+                          }
+                          onMouseLeave={() => hideColorPopup(popupId)}
+                          onFocus={(e) =>
+                            showColorPopup(e.currentTarget, {
+                              id: popupId,
+                              name: colorName,
+                              swatch: c,
+                            })
+                          }
+                          onBlur={() => hideColorPopup(popupId)}
+                          style={{ backgroundColor: c }}
+                          aria-label={`Terapkan warna ${colorName}`}
+                          className={`w-6 h-6 rounded-md border transition-transform hover:scale-110 ${
+                            primaryEdgeColor.toLowerCase() === c.toLowerCase()
+                              ? 'ring-2 ring-offset-1 ring-blue-500 border-white dark:ring-offset-slate-900'
+                              : 'border-slate-300/60 dark:border-slate-700'
+                          }`}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1065,6 +1319,8 @@ export const NodeFormattingBar: React.FC<NodeFormattingBarProps> = ({
           </div>
         </>
       )}
+
+      {colorPopupNode}
     </>
   );
 };
